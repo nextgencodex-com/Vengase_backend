@@ -1,4 +1,5 @@
 # Environment files
+!.env.example
 
 # Dependency directories
 node_modules/
@@ -97,6 +98,7 @@ Thumbs.db
 
 # Firebase
 config/serviceAccountKey.json
+*serviceAccountKey*.json
 
 # Uploads
 public/uploads/*
@@ -112,8 +114,6 @@ temp/
 config.bat
 
 # Environment & secrets
-.env
-.env.*
 !.env.example
 *serviceAccount*.json
 *firebase-adminsdk*.json
