@@ -110,3 +110,12 @@ dist/
 tmp/
 temp/
 config.bat
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
