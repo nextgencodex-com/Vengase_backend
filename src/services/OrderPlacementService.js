@@ -3,9 +3,11 @@ const PromoCode = require('../models/PromoCode');
 const Product = require('../models/Product');
 const logger = require('../utils/logger');
 const { sendOrderConfirmationEmails } = require('../utils/emailService');
+const { markCartRecovered } = require('./abandonedCartService');
 const { BadRequestError } = require('../utils/AppError');
 
 const STANDARD_SHIPPING_FEE = Number(process.env.STANDARD_SHIPPING_FEE || 399);
+const FREE_SHIPPING_THRESHOLD = Number(process.env.FREE_SHIPPING_THRESHOLD || 10000);
 
 /**
  * Resolve the authoritative unit price of a product from Firestore.
@@ -119,9 +121,12 @@ class OrderPlacementService {
     const { verifiedItems, subtotalAmount } = await this.validateAndPriceItems(body.items);
 
     const requestedShipping = Number(body.shippingAmount);
-    const shippingAmount = Number.isFinite(requestedShipping) && requestedShipping >= STANDARD_SHIPPING_FEE
-      ? Math.round(requestedShipping * 100) / 100
-      : STANDARD_SHIPPING_FEE;
+    const qualifiesForFreeShipping = subtotalAmount >= FREE_SHIPPING_THRESHOLD;
+    const shippingAmount = qualifiesForFreeShipping
+      ? 0
+      : Number.isFinite(requestedShipping) && requestedShipping >= STANDARD_SHIPPING_FEE
+        ? Math.round(requestedShipping * 100) / 100
+        : STANDARD_SHIPPING_FEE;
 
     let promoCode = null;
     let promoCodeId = null;
@@ -185,6 +190,7 @@ class OrderPlacementService {
     await this.decrementInventory(verifiedItems);
 
     if (normalizedPaymentMethod === 'cod' || normalizedPaymentMethod === 'cash_on_delivery') {
+      await markCartRecovered(body.userEmail);
       const codOrderId = order.orderId || order.id;
       logger.info(`COD order detected. Triggering confirmation emails for order ${codOrderId}.`);
       try {

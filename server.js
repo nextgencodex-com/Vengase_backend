@@ -18,6 +18,7 @@ if (require.main === module) {
     logger.info(`📱 Environment: ${process.env.NODE_ENV}`);
     logger.info(`🔗 Health check: http://localhost:${PORT}/health`);
     require('./src/services/mintpayReconciler').startMintpayReconciler();
+    require('./src/services/abandonedCartService').startAbandonedCartScheduler();
   });
 }
 

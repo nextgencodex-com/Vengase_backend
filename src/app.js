@@ -17,6 +17,8 @@ const promoCodeRoutes = require('./routes/promoCodeRoutes');
 const newsletterRoutes = require('./routes/newsletterRoutes');
 const contactRoutes = require('./routes/contactRoutes');
 const sitemapRoutes = require('./routes/sitemapRoutes');
+const reviewRoutes = require('./routes/reviewRoutes');
+const cartRecoveryRoutes = require('./routes/cartRecoveryRoutes');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 
@@ -115,7 +117,8 @@ const createApp = (options = {}) => {
       req.originalUrl.startsWith('/uploads') ||
       (req.method === 'GET' && (
         req.originalUrl.includes('/products') ||
-        req.originalUrl.includes('/categories')
+        req.originalUrl.includes('/categories') ||
+        req.originalUrl.includes('/reviews')
       ))
     )
   });
@@ -188,6 +191,8 @@ const createApp = (options = {}) => {
   app.use('/api/v1/contact/send', strictPublicLimiter);
   app.use('/api/v1/newsletter/subscribe', strictPublicLimiter);
   app.use('/api/v1/promo-codes/validate', strictPublicLimiter);
+  app.post('/api/v1/reviews/product/:productId', strictPublicLimiter);
+  app.post('/api/v1/cart-recovery/checkpoint', strictPublicLimiter);
   app.post('/api/v1/orders', checkoutLimiter);
   app.post('/api/v1/payment/generate', checkoutLimiter);
   app.post('/api/v1/payment/payzy/generate', checkoutLimiter);
@@ -205,6 +210,8 @@ const createApp = (options = {}) => {
   app.use('/api/v1/promo-codes', routeOverrides.promoCodes || promoCodeRoutes);
   app.use('/api/v1/newsletter', routeOverrides.newsletter || newsletterRoutes);
   app.use('/api/v1/contact', routeOverrides.contact || contactRoutes);
+  app.use('/api/v1/reviews', routeOverrides.reviews || reviewRoutes);
+  app.use('/api/v1/cart-recovery', routeOverrides.cartRecovery || cartRecoveryRoutes);
 
   app.use(notFound);
   app.use(errorHandler);
