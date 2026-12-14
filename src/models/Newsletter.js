@@ -1,5 +1,6 @@
 const { getFirestore } = require('../../config/firebase');
 const logger = require('../utils/logger');
+const { toDate } = require('../utils/timestamps');
 
 class Newsletter {
   constructor() {
@@ -172,20 +173,15 @@ class Newsletter {
   async exportAllAsArray() {
     try {
       const subscriptions = await this.getAll();
-      const formatSubDate = (val) => {
-        if (!val) return '';
-        if (typeof val.toDate === 'function') return val.toDate().toLocaleDateString();
-        if (typeof val._seconds === 'number') return new Date(val._seconds * 1000).toLocaleDateString();
-        if (typeof val.seconds === 'number') return new Date(val.seconds * 1000).toLocaleDateString();
-        const parsed = new Date(val);
-        return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString();
-      };
-      return subscriptions.map(sub => ({
-        Email: sub.email,
-        Phone: sub.phone || '',
-        'Subscribed Date': formatSubDate(sub.subscribedAt),
-        Status: sub.status
-      }));
+      return subscriptions.map(sub => {
+        const subDate = toDate(sub.subscribedAt);
+        return {
+          Email: sub.email,
+          Phone: sub.phone || '',
+          'Subscribed Date': subDate ? subDate.toLocaleDateString() : '',
+          Status: sub.status
+        };
+      });
     } catch (error) {
       logger.error('Error exporting newsletter subscriptions:', error);
       throw error;

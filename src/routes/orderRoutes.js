@@ -15,7 +15,7 @@ const {
   validateOrderStatusUpdate,
   validatePaymentStatusUpdate
 } = require('../validators/orderValidator');
-const { authenticateToken, isAdmin, optionalAuth } = require('../middleware/authMiddleware');
+const { authenticateToken, isAdmin, optionalAuth } = require('../middleware/auth');
 
 // Public routes (guest checkout allowed; attaches req.user if signed in)
 router.post('/', optionalAuth, validateOrder, createOrder);

@@ -1,9 +1,9 @@
 jest.mock('../src/utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
-jest.mock('../src/controllers/paymentController', () => ({ reconcileMintpayOrder: jest.fn() }));
+jest.mock('../src/services/payment/gateways/mintpayGateway', () => ({ reconcileMintpayOrder: jest.fn() }));
 const mockDocs = [];
 const mockQuery = { where: jest.fn(() => mockQuery), get: jest.fn(async () => ({ docs: mockDocs })) };
 jest.mock('../config/firebase', () => ({ getFirestore: () => ({ collection: () => mockQuery }) }));
-const { reconcileMintpayOrder } = require('../src/controllers/paymentController');
+const { reconcileMintpayOrder } = require('../src/services/payment/gateways/mintpayGateway');
 const { reconcilePendingMintpayOrders } = require('../src/services/mintpayReconciler');
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');

@@ -1,9 +1,24 @@
 const { getFirestore } = require('../../config/firebase');
 const logger = require('../utils/logger');
+const { toTimestampMs } = require('../utils/timestamps');
+const { NotFoundError } = require('../utils/AppError');
 
 class Order {
   constructor() {
     this.collection = 'orders';
+  }
+
+  /**
+   * Resolve a Firestore DocumentReference by document ID or legacy orderId field.
+   * Centralized repository lookup so no caller duplicates doc(id)/where('orderId') logic.
+   */
+  async _resolveRef(orderId) {
+    const db = getFirestore();
+    const ref = db.collection(this.collection).doc(orderId);
+    if ((await ref.get()).exists) return ref;
+    const snapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
+    if (snapshot.empty) throw new NotFoundError('Order not found');
+    return snapshot.docs[0].ref;
   }
 
   // Generate unique order ID (format: ORD-20260108-XXXXX)
@@ -12,8 +27,7 @@ class Order {
       const db = getFirestore();
       const today = new Date();
       const dateStr = today.toISOString().slice(0, 10).replace(/-/g, ''); // YYYYMMDD
-      
-      // Use atomic daily counter transaction when available to prevent concurrent ID overwrites
+
       if (typeof db.runTransaction === 'function') {
         const counterRef = db.collection('_counters').doc(`orders-${dateStr}`);
         const seq = await db.runTransaction(async (tx) => {
@@ -27,28 +41,25 @@ class Order {
         return orderId;
       }
 
-      // Fallback when runTransaction is unavailable
       const snapshot = await db.collection(this.collection)
         .where('orderId', '>=', `ORD-${dateStr}-00000`)
         .where('orderId', '<=', `ORD-${dateStr}-99999`)
         .orderBy('orderId', 'desc')
         .limit(1)
         .get();
-      
+
       let orderNumber = 1;
       if (!snapshot.empty) {
         const lastOrderId = snapshot.docs[0].data().orderId;
-        const lastNumber = parseInt(lastOrderId.split('-')[2]);
+        const lastNumber = parseInt(lastOrderId.split('-')[2], 10);
         orderNumber = lastNumber + 1;
       }
-      
-      // Format: ORD-20260108-00001
+
       const orderId = `ORD-${dateStr}-${orderNumber.toString().padStart(5, '0')}`;
       logger.info(`Generated order ID: ${orderId}`);
       return orderId;
     } catch (error) {
       logger.error('Error generating order ID:', error);
-      // Fallback to timestamp-based ID
       return `ORD-${Date.now()}`;
     }
   }
@@ -56,10 +67,8 @@ class Order {
   async create(orderData) {
     try {
       const db = getFirestore();
-      
-      // Generate unique order ID
       const orderId = await this.generateOrderId();
-      
+
       const order = {
         orderId,
         userId: orderData.userId || null,
@@ -75,18 +84,17 @@ class Order {
         shippingAddress: orderData.shippingAddress,
         phone: orderData.phone,
         paymentMethod: orderData.paymentMethod || 'pending',
-        paymentStatus: 'pending', // pending, completed, failed
-        orderStatus: 'pending', // pending, confirmed, processing, shipped, delivered, cancelled
+        paymentStatus: 'pending',
+        orderStatus: 'pending',
         notes: orderData.notes || '',
         paymentMeta: orderData.paymentMeta || null,
         createdAt: new Date(),
         updatedAt: new Date()
       };
 
-      // Use orderId as document ID for easy retrieval
       const orderRef = db.collection(this.collection).doc(orderId);
       await orderRef.set(order);
-      
+
       logger.info(`Order created: ${orderId}`);
       return order;
     } catch (error) {
@@ -98,21 +106,42 @@ class Order {
   async findById(orderId) {
     try {
       const db = getFirestore();
-      let doc = await db.collection(this.collection).doc(orderId).get();
-      
-      if (!doc.exists) {
-        const querySnapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
-        if (!querySnapshot.empty) {
-          return querySnapshot.docs[0].data();
-        }
-        return null;
+      const doc = await db.collection(this.collection).doc(orderId).get();
+      if (doc.exists) return doc.data();
+
+      const querySnapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
+      if (!querySnapshot.empty) {
+        return querySnapshot.docs[0].data();
       }
-      
-      return doc.data();
+      return null;
     } catch (error) {
       logger.error('Error finding order by ID:', error);
       throw error;
     }
+  }
+
+  async findByOnepayTransactionId(transactionId) {
+    const db = getFirestore();
+    const ordersCol = db.collection(this.collection);
+    let snap = await ordersCol
+      .where('paymentMeta.onepay_transaction_ids', 'array-contains', transactionId)
+      .limit(1)
+      .get();
+    if (snap.empty) {
+      snap = await ordersCol
+        .where('paymentMeta.onepay_transaction_id', '==', transactionId)
+        .limit(1)
+        .get();
+    }
+    return snap.empty ? null : snap.docs[0].data();
+  }
+
+  async updatePaymentMeta(orderId, paymentMeta, extraFields = {}) {
+    const ref = await this._resolveRef(orderId);
+    await ref.update({
+      ...extraFields,
+      paymentMeta
+    });
   }
 
   async findAll(filters = {}) {
@@ -120,25 +149,21 @@ class Order {
       const db = getFirestore();
       let query = db.collection(this.collection);
 
-      // Apply filters
       if (filters.orderStatus) {
         query = query.where('orderStatus', '==', filters.orderStatus);
       }
-
       if (filters.paymentStatus) {
         query = query.where('paymentStatus', '==', filters.paymentStatus);
       }
-
       if (filters.userId) {
         query = query.where('userId', '==', filters.userId);
       }
 
       let snapshot;
       try {
-        // Order by creation date (most recent first)
         let orderedQuery = query.orderBy('createdAt', 'desc');
         if (filters.limit) {
-          orderedQuery = orderedQuery.limit(parseInt(filters.limit));
+          orderedQuery = orderedQuery.limit(parseInt(filters.limit, 10));
         }
         snapshot = await orderedQuery.get();
       } catch (indexError) {
@@ -147,19 +172,14 @@ class Order {
       }
 
       const orders = [];
-      snapshot.forEach(doc => {
+      snapshot.forEach((doc) => {
         orders.push(doc.data());
       });
 
-      // In-memory sort fallback to ensure newest orders first
-      orders.sort((a, b) => {
-        const timeA = a.createdAt?._seconds ? a.createdAt._seconds * 1000 : (a.createdAt?.toDate ? a.createdAt.toDate().getTime() : new Date(a.createdAt || 0).getTime());
-        const timeB = b.createdAt?._seconds ? b.createdAt._seconds * 1000 : (b.createdAt?.toDate ? b.createdAt.toDate().getTime() : new Date(b.createdAt || 0).getTime());
-        return timeB - timeA;
-      });
+      orders.sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
 
-      if (filters.limit && orders.length > parseInt(filters.limit)) {
-        return orders.slice(0, parseInt(filters.limit));
+      if (filters.limit && orders.length > parseInt(filters.limit, 10)) {
+        return orders.slice(0, parseInt(filters.limit, 10));
       }
 
       return orders;
@@ -177,7 +197,7 @@ class Order {
       if (userId) {
         try {
           const snapshot1 = await db.collection(this.collection).where('userId', '==', userId).get();
-          snapshot1.forEach(doc => {
+          snapshot1.forEach((doc) => {
             const data = doc.data();
             ordersMap.set(data.orderId || doc.id, data);
           });
@@ -189,7 +209,7 @@ class Order {
       if (userEmail) {
         try {
           const snapshot2 = await db.collection(this.collection).where('userEmail', '==', userEmail).get();
-          snapshot2.forEach(doc => {
+          snapshot2.forEach((doc) => {
             const data = doc.data();
             ordersMap.set(data.orderId || doc.id, data);
           });
@@ -199,12 +219,7 @@ class Order {
       }
 
       const orders = Array.from(ordersMap.values());
-      orders.sort((a, b) => {
-        const dateA = a.createdAt?.toDate ? a.createdAt.toDate() : new Date(a.createdAt || 0);
-        const dateB = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(b.createdAt || 0);
-        return dateB - dateA;
-      });
-
+      orders.sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
       return orders;
     } catch (error) {
       logger.error('Error finding orders by user ID:', error);
@@ -214,27 +229,13 @@ class Order {
 
   async updateOrderStatus(orderId, status) {
     try {
-      const db = getFirestore();
-      let orderRef = db.collection(this.collection).doc(orderId);
-      
-      let doc = await orderRef.get();
-      if (!doc.exists) {
-        const querySnapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
-        if (!querySnapshot.empty) {
-          orderRef = querySnapshot.docs[0].ref;
-          doc = querySnapshot.docs[0];
-        } else {
-          throw new Error('Order not found');
-        }
-      }
-
+      const orderRef = await this._resolveRef(orderId);
       await orderRef.update({
         orderStatus: status,
         updatedAt: new Date()
       });
 
       logger.info(`Order ${orderId} status updated to: ${status}`);
-      
       const updatedDoc = await orderRef.get();
       return updatedDoc.data();
     } catch (error) {
@@ -245,27 +246,13 @@ class Order {
 
   async updatePaymentStatus(orderId, status) {
     try {
-      const db = getFirestore();
-      let orderRef = db.collection(this.collection).doc(orderId);
-      
-      let doc = await orderRef.get();
-      if (!doc.exists) {
-        const querySnapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
-        if (!querySnapshot.empty) {
-          orderRef = querySnapshot.docs[0].ref;
-          doc = querySnapshot.docs[0];
-        } else {
-          throw new Error('Order not found');
-        }
-      }
-
+      const orderRef = await this._resolveRef(orderId);
       await orderRef.update({
         paymentStatus: status,
         updatedAt: new Date()
       });
 
       logger.info(`Order ${orderId} payment status updated to: ${status}`);
-      
       const updatedDoc = await orderRef.get();
       return updatedDoc.data();
     } catch (error) {
@@ -276,35 +263,23 @@ class Order {
 
   async confirmOnepayPayment(orderId, transactionId) {
     const db = getFirestore();
-    let ref = db.collection(this.collection).doc(orderId);
-    if (!(await ref.get()).exists) {
-      const snapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
-      if (snapshot.empty) throw new Error('Order not found');
-      ref = snapshot.docs[0].ref;
-    }
+    const ref = await this._resolveRef(orderId);
     await db.runTransaction(async (transaction) => {
       const doc = await transaction.get(ref);
       const order = doc.data();
-      if (!order || order.paymentMethod !== 'onepay' || order.paymentMeta?.onepay_transaction_id !== transactionId) {
+      const knownTxIds = Array.isArray(order?.paymentMeta?.onepay_transaction_ids)
+        ? order.paymentMeta.onepay_transaction_ids
+        : (order?.paymentMeta?.onepay_transaction_id ? [order.paymentMeta.onepay_transaction_id] : []);
+      if (!order || order.paymentMethod !== 'onepay' || !knownTxIds.includes(transactionId)) {
         throw new Error('OnePay transaction does not match order');
       }
       if (['paid', 'completed', 'refunded'].includes(order.paymentStatus)) return;
       transaction.update(ref, {
         paymentStatus: 'paid',
-        // Repeated callbacks must never reset a shipped/delivered/cancelled order.
         orderStatus: order.orderStatus === 'pending' ? 'confirmed' : order.orderStatus,
         updatedAt: new Date()
       });
     });
-  }
-
-  async _resolveRef(orderId) {
-    const db = getFirestore();
-    const ref = db.collection(this.collection).doc(orderId);
-    if ((await ref.get()).exists) return ref;
-    const snapshot = await db.collection(this.collection).where('orderId', '==', orderId).limit(1).get();
-    if (snapshot.empty) throw new Error('Order not found');
-    return snapshot.docs[0].ref;
   }
 
   // Idempotent: repeat callbacks never reset a shipped/delivered/cancelled order.
@@ -348,19 +323,18 @@ class Order {
     try {
       const db = getFirestore();
       const snapshot = await db.collection(this.collection).get();
-      
+
       let totalOrders = 0;
       let totalRevenue = 0;
       let pendingOrders = 0;
       let completedOrders = 0;
       let cancelledOrders = 0;
 
-      snapshot.forEach(doc => {
+      snapshot.forEach((doc) => {
         const order = doc.data();
         const paymentStatus = String(order.paymentStatus || '').trim().toLowerCase();
         totalOrders++;
 
-        // Revenue counts orders that were successfully paid, regardless of gateway label.
         if (['completed', 'paid'].includes(paymentStatus)) {
           totalRevenue += Number(order.totalAmount || 0);
         }
@@ -390,10 +364,11 @@ class Order {
   async delete(orderId) {
     try {
       const resolved = await this._resolveRef(orderId);
-      if (!resolved) {
-        throw new Error('Order not found');
+      const ref = resolved?.ref || resolved;
+      if (!ref || typeof ref.delete !== 'function') {
+        throw new NotFoundError('Order not found');
       }
-      await resolved.ref.delete();
+      await ref.delete();
       logger.info(`Order ${orderId} deleted successfully`);
       return true;
     } catch (error) {

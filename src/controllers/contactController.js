@@ -1,62 +1,6 @@
-const { Resend } = require('resend');
 const logger = require('../utils/logger');
 const { getFirestore } = require('../../config/firebase');
-
-let resendClient = null;
-const getResendClient = () => {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) return null;
-  if (!resendClient) {
-    resendClient = new Resend(apiKey);
-  }
-  return resendClient;
-};
-
-const getResendErrorMessage = (result) => {
-  if (!result) return 'Unknown error';
-  if (result.error && typeof result.error === 'string') return result.error;
-  if (result.error && result.error.message) return result.error.message;
-  return 'Unknown error';
-};
-
-const sendWithFallbackFrom = async (payload, primaryFrom, fallbackFrom) => {
-  const resend = getResendClient();
-  if (!resend) {
-    throw new Error('RESEND_API_KEY is missing');
-  }
-  const primaryResult = await resend.emails.send({
-    ...payload,
-    from: primaryFrom,
-  });
-
-  if (!primaryResult?.error) {
-    return { result: primaryResult, usedFrom: primaryFrom, usedFallback: false };
-  }
-
-  logger.warn(
-    `Primary sender failed (${primaryFrom}): ${getResendErrorMessage(primaryResult)}. Retrying with fallback sender.`
-  );
-
-  const fallbackResult = await resend.emails.send({
-    ...payload,
-    from: fallbackFrom,
-  });
-
-  if (fallbackResult?.error) {
-    throw new Error(
-      `Primary sender failed: ${getResendErrorMessage(primaryResult)} | Fallback sender failed: ${getResendErrorMessage(fallbackResult)}`
-    );
-  }
-
-  return { result: fallbackResult, usedFrom: fallbackFrom, usedFallback: true };
-};
-
-const escapeHtml = (value) => String(value ?? '')
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;');
+const { escapeHtml, sendResendEmail } = require('../utils/mailer');
 
 const sendContactEmail = async (req, res, next) => {
   try {
@@ -128,7 +72,7 @@ const sendContactEmail = async (req, res, next) => {
     const safeMessage = escapeHtml(message);
 
     // Send email to admin first (critical path)
-    const adminSend = await sendWithFallbackFrom({
+    const adminSend = await sendResendEmail({
       to: adminEmail,
       replyTo: email,
       subject: `New Contact Form Submission: ${subject.replace(/[\r\n]+/g, ' ')}`,
@@ -165,7 +109,7 @@ const sendContactEmail = async (req, res, next) => {
           </div>
         </div>
       `
-    }, fromEmail, fallbackFromEmail);
+    }, { from: fromEmail, fallbackFrom: fallbackFromEmail, fallbackOnAnyError: true });
 
     logger.info(
       `Contact form admin email sent from ${email} with subject: ${subject}. Sender used: ${adminSend.usedFrom}`

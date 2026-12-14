@@ -1,18 +1,9 @@
 const Product = require('../models/Product');
 const ImageService = require('../services/ImageService');
 const logger = require('../utils/logger');
+const { toTimestampMs } = require('../utils/timestamps');
 
 const IMAGE_FALLBACK = '/images/prod1.png';
-
-const toTimestampMs = (val) => {
-  if (!val) return 0;
-  if (typeof val.toMillis === 'function') return val.toMillis();
-  if (typeof val.toDate === 'function') return val.toDate().getTime();
-  if (typeof val._seconds === 'number') return val._seconds * 1000;
-  if (typeof val.seconds === 'number') return val.seconds * 1000;
-  const parsed = new Date(val).getTime();
-  return Number.isFinite(parsed) ? parsed : 0;
-};
 
 const normalizeCategoryAlias = (category) => {
   if (!category) return category;

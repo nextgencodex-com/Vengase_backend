@@ -2,30 +2,9 @@ const { getAuth } = require('../../config/firebase');
 const Admin = require('../models/Admin');
 const User = require('../models/User');
 const Order = require('../models/Order');
+const AdminDirectory = require('../services/AdminDirectory');
 const logger = require('../utils/logger');
-
-const toDateObject = (value) => {
-  if (!value) return null;
-
-  if (typeof value?.toDate === 'function') {
-    return value.toDate();
-  }
-
-  if (typeof value?.seconds === 'number') {
-    return new Date(value.seconds * 1000);
-  }
-
-  if (typeof value?._seconds === 'number') {
-    return new Date(value._seconds * 1000);
-  }
-
-  if (value instanceof Date) {
-    return value;
-  }
-
-  const parsedDate = new Date(value);
-  return Number.isNaN(parsedDate.getTime()) ? null : parsedDate;
-};
+const { toDate: toDateObject } = require('../utils/timestamps');
 
 const _listAllAuthUsers = async () => {
   const allUsers = [];
@@ -318,55 +297,22 @@ const toggleWishlist = async (req, res, next) => {
 // @access  Private (Super Admin)
 const createAdmin = async (req, res, next) => {
   try {
-    const { email, password, displayName } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({
-        success: false,
-        error: 'Email and password are required'
-      });
-    }
-
-    // Create user
-    const userRecord = await getAuth().createUser({
-      email,
-      password,
-      displayName,
-      emailVerified: true
-    });
-
-    // Set admin custom claims
-    await getAuth().setCustomUserClaims(userRecord.uid, { admin: true, role: 'admin' });
-
-    try {
-      await Admin.create({
-        uid: userRecord.uid,
-        email: userRecord.email,
-        displayName: userRecord.displayName || 'Admin User',
-        emailVerified: userRecord.emailVerified
-      });
-    } catch (adminDocErr) {
-      logger.warn(`Failed to create Firestore admin profile for ${userRecord.uid}:`, adminDocErr.message);
-    }
-
-    logger.info(`Admin user created: ${userRecord.uid}`);
-
+    const created = await AdminDirectory.createAdminUser(req.body || {});
     res.status(201).json({
       success: true,
       data: {
-        uid: userRecord.uid,
-        email: userRecord.email,
-        displayName: userRecord.displayName,
+        uid: created.uid,
+        email: created.email,
+        displayName: created.displayName,
         admin: true
       }
     });
-
   } catch (error) {
     logger.error('Error in createAdmin:', error);
-    if (error.code === 'auth/email-already-exists') {
-      return res.status(400).json({
+    if (error?.isOperational && error.statusCode) {
+      return res.status(error.statusCode).json({
         success: false,
-        error: 'Email already exists'
+        error: error.message
       });
     }
     next(error);
@@ -379,8 +325,7 @@ const createAdmin = async (req, res, next) => {
 const verifyAdmin = async (req, res, next) => {
   try {
     const user = req.user;
-    const userRecord = await getAuth().getUser(user.uid);
-    const hasAdminClaim = userRecord.customClaims?.admin === true || userRecord.customClaims?.isAdmin === true;
+    const hasAdminClaim = await AdminDirectory.verifyAdminClaim(user.uid);
 
     if (!hasAdminClaim) {
       return res.status(403).json({
@@ -397,7 +342,6 @@ const verifyAdmin = async (req, res, next) => {
         admin: true
       }
     });
-
   } catch (error) {
     logger.error('Error in verifyAdmin:', error);
     next(error);
@@ -438,7 +382,6 @@ const getProfile = async (req, res, next) => {
 const revokeAdmin = async (req, res, next) => {
   try {
     const { uid } = req.body;
-
     if (!uid) {
       return res.status(400).json({
         success: false,
@@ -446,29 +389,18 @@ const revokeAdmin = async (req, res, next) => {
       });
     }
 
-    // Remove admin custom claims and sync Firestore admins collection
-    await getAuth().setCustomUserClaims(uid, { admin: false, isAdmin: false, role: 'user' });
-    try {
-      await Admin.delete(uid);
-    } catch (adminDocErr) {
-      if (adminDocErr.message !== 'Admin not found in database') {
-        logger.warn(`Failed to remove Firestore admin doc for ${uid}:`, adminDocErr.message);
-      }
-    }
-
-    logger.info(`Admin access revoked for user: ${uid}`);
+    await AdminDirectory.revokeAdmin(uid, { verifyUserExists: false });
 
     res.status(200).json({
       success: true,
       message: 'Admin access revoked successfully'
     });
-
   } catch (error) {
     logger.error('Error in revokeAdmin:', error);
-    if (error.code === 'auth/user-not-found') {
-      return res.status(404).json({
+    if (error?.isOperational && error.statusCode) {
+      return res.status(error.statusCode).json({
         success: false,
-        error: 'User not found'
+        error: error.message
       });
     }
     next(error);

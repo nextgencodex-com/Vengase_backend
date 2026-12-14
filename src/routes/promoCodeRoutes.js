@@ -6,7 +6,7 @@ const {
   deletePromoCode,
   validatePromoCode
 } = require('../controllers/promoCodeController');
-const { authenticateToken, isAdmin } = require('../middleware/authMiddleware');
+const { authenticateToken, isAdmin } = require('../middleware/auth');
 
 const router = express.Router();
 

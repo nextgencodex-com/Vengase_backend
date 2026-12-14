@@ -1,5 +1,6 @@
 const { getFirestore } = require('../../config/firebase');
 const logger = require('../utils/logger');
+const { toDate } = require('../utils/timestamps');
 
 class Admin {
   constructor() {
@@ -173,12 +174,8 @@ class Admin {
         }
         
         if (data.lastLogin) {
-          const loginDate = typeof data.lastLogin.toDate === 'function'
-            ? data.lastLogin.toDate()
-            : (typeof data.lastLogin._seconds === 'number'
-              ? new Date(data.lastLogin._seconds * 1000)
-              : new Date(data.lastLogin));
-          if (!Number.isNaN(loginDate.getTime()) && loginDate > thirtyDaysAgo) {
+          const loginDate = toDate(data.lastLogin);
+          if (loginDate && loginDate > thirtyDaysAgo) {
             recentLogins++;
           }
         }

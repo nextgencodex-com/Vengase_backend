@@ -1,19 +1,7 @@
-const { Resend } = require('resend');
 const emailjs = require('@emailjs/nodejs');
 const logger = require('./logger');
 const Order = require('../models/Order');
-
-// Lazy Resend client so importing this module never crashes when RESEND_API_KEY is unset.
-let resendClient = null;
-const getResendApiKey = () => process.env.RESEND_API_KEY || '';
-const getResendClient = () => {
-  const apiKey = getResendApiKey();
-  if (!apiKey) return null;
-  if (!resendClient) {
-    resendClient = new Resend(apiKey);
-  }
-  return resendClient;
-};
+const { getResendApiKey, escapeHtml, sendResendEmail } = require('./mailer');
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'wevengase@gmail.com';
 const FROM_EMAIL = process.env.FROM_EMAIL || 'Vengase <orders@vengase.com>';
@@ -34,13 +22,6 @@ const EMAILJS_SERVICE_ID = process.env.EMAILJS_SERVICE_ID;
 const EMAILJS_TEMPLATE_ID = process.env.EMAILJS_TEMPLATE_ID;
 const EMAILJS_PUBLIC_KEY = process.env.EMAILJS_PUBLIC_KEY;
 const EMAILJS_PRIVATE_KEY = process.env.EMAILJS_PRIVATE_KEY;
-
-const escapeHtml = (value) => String(value ?? '')
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;');
 
 const formatCurrency = (value) => {
   const amount = Number(value || 0);
@@ -177,29 +158,11 @@ const assertResendSuccess = (response, label, recipient) => {
 };
 
 const sendResendWithFallback = async ({ to, subject, html }) => {
-  const resend = getResendClient();
-  if (!resend) {
-    throw new Error('RESEND_API_KEY is not configured');
-  }
-  const primary = await resend.emails.send({
-    from: FROM_EMAIL,
-    to,
-    subject,
-    html
-  });
-
-  if (primary?.error && String(primary.error.message || '').toLowerCase().includes('domain is not verified')) {
-    logger.warn(`Primary Resend sender not verified for ${FROM_EMAIL}. Retrying with fallback sender.`);
-    const fallback = await resend.emails.send({
-      from: RESEND_FALLBACK_FROM,
-      to,
-      subject,
-      html
-    });
-    return fallback;
-  }
-
-  return primary;
+  const { result } = await sendResendEmail(
+    { to, subject, html },
+    { from: FROM_EMAIL, fallbackFrom: RESEND_FALLBACK_FROM, fallbackOnAnyError: false }
+  );
+  return result;
 };
 
 /**

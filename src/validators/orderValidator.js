@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const validate = require('../middleware/validate');
 
 const orderSchema = Joi.object({
   userEmail: Joi.string().email().required(),
@@ -36,49 +37,14 @@ const paymentStatusUpdateSchema = Joi.object({
   status: Joi.string().required().valid('pending', 'completed', 'failed', 'refunded', 'paid')
 });
 
-const validateOrder = (req, res, next) => {
-  const { error, value } = orderSchema.validate(req.body);
-  
-  if (error) {
-    return res.status(400).json({
-      success: false,
-      error: error.details[0].message
-    });
-  }
-  
-  req.body = value;
-  next();
-};
-
-const validateOrderStatusUpdate = (req, res, next) => {
-  const { error, value } = orderStatusUpdateSchema.validate(req.body);
-  
-  if (error) {
-    return res.status(400).json({
-      success: false,
-      error: error.details[0].message
-    });
-  }
-  
-  req.body = value;
-  next();
-};
-
-const validatePaymentStatusUpdate = (req, res, next) => {
-  const { error, value } = paymentStatusUpdateSchema.validate(req.body);
-  
-  if (error) {
-    return res.status(400).json({
-      success: false,
-      error: error.details[0].message
-    });
-  }
-  
-  req.body = value;
-  next();
-};
+const validateOrder = validate(orderSchema);
+const validateOrderStatusUpdate = validate(orderStatusUpdateSchema);
+const validatePaymentStatusUpdate = validate(paymentStatusUpdateSchema);
 
 module.exports = {
+  orderSchema,
+  orderStatusUpdateSchema,
+  paymentStatusUpdateSchema,
   validateOrder,
   validateOrderStatusUpdate,
   validatePaymentStatusUpdate

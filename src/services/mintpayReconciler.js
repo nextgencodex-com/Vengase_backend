@@ -1,20 +1,13 @@
 const logger = require('../utils/logger');
 const { getFirestore } = require('../../config/firebase');
-const { reconcileMintpayOrder } = require('../controllers/paymentController');
+const { toTimestampMs } = require('../utils/timestamps');
+const { reconcileMintpayOrder } = require('./payment/gateways/mintpayGateway');
 
 // Mintpay has no webhook. If a customer pays and closes the tab before the redirect,
 // nothing would ever confirm the order, so we poll Mintpay for recent unpaid orders.
 const INTERVAL_MS = Number(process.env.MINTPAY_RECONCILE_INTERVAL_MS) || 5 * 60 * 1000;
 const MAX_AGE_MS = Number(process.env.MINTPAY_RECONCILE_MAX_AGE_HOURS || 72) * 60 * 60 * 1000;
-const MIN_AGE_MS = 2 * 60 * 1000; // give the browser return a chance to settle it first
-
-const toMillis = (value) => {
-  if (!value) return 0;
-  if (typeof value.toMillis === 'function') return value.toMillis();
-  if (value._seconds || value.seconds) return (value._seconds || value.seconds) * 1000;
-  const t = new Date(value).getTime();
-  return Number.isFinite(t) ? t : 0;
-};
+const MIN_AGE_MS = 2 * 60 * 1000;
 
 let running = false;
 
@@ -23,8 +16,6 @@ const reconcilePendingMintpayOrders = async (now = Date.now()) => {
   running = true;
   const summary = { checked: 0, paid: 0, review: 0, errors: 0 };
   try {
-    // Two equality/in filters: served by single-field indexes, no composite index needed.
-    // 'failed' is included because older code wrongly failed still-pending Mintpay purchases.
     const snapshot = await getFirestore().collection('orders')
       .where('paymentMethod', '==', 'mintpay')
       .where('paymentStatus', 'in', ['pending', 'failed'])
@@ -32,7 +23,7 @@ const reconcilePendingMintpayOrders = async (now = Date.now()) => {
 
     for (const doc of snapshot.docs) {
       const order = doc.data();
-      const age = now - toMillis(order.paymentMeta?.submitted_at || order.createdAt);
+      const age = now - toTimestampMs(order.paymentMeta?.submitted_at || order.createdAt);
       if (order.paymentReviewRequired || order.orderStatus === 'cancelled') continue;
       if (!order.paymentMeta?.mintpay_purchase_id || age < MIN_AGE_MS || age > MAX_AGE_MS) continue;
 
