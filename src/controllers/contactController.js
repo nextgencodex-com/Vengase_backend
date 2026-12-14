@@ -2,7 +2,15 @@ const { Resend } = require('resend');
 const logger = require('../utils/logger');
 const { getFirestore } = require('../../config/firebase');
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+let resendClient = null;
+const getResendClient = () => {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) return null;
+  if (!resendClient) {
+    resendClient = new Resend(apiKey);
+  }
+  return resendClient;
+};
 
 const getResendErrorMessage = (result) => {
   if (!result) return 'Unknown error';
@@ -12,6 +20,10 @@ const getResendErrorMessage = (result) => {
 };
 
 const sendWithFallbackFrom = async (payload, primaryFrom, fallbackFrom) => {
+  const resend = getResendClient();
+  if (!resend) {
+    throw new Error('RESEND_API_KEY is missing');
+  }
   const primaryResult = await resend.emails.send({
     ...payload,
     from: primaryFrom,
@@ -118,7 +130,7 @@ const sendContactEmail = async (req, res, next) => {
     // Send email to admin first (critical path)
     const adminSend = await sendWithFallbackFrom({
       to: adminEmail,
-      reply_to: email,
+      replyTo: email,
       subject: `New Contact Form Submission: ${subject.replace(/[\r\n]+/g, ' ')}`,
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9; border-radius: 8px;">

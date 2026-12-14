@@ -4,6 +4,16 @@ const logger = require('../utils/logger');
 
 const IMAGE_FALLBACK = '/images/prod1.png';
 
+const toTimestampMs = (val) => {
+  if (!val) return 0;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val.toDate === 'function') return val.toDate().getTime();
+  if (typeof val._seconds === 'number') return val._seconds * 1000;
+  if (typeof val.seconds === 'number') return val.seconds * 1000;
+  const parsed = new Date(val).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
 const normalizeCategoryAlias = (category) => {
   if (!category) return category;
   const normalized = String(category).trim().toLowerCase();
@@ -83,8 +93,8 @@ const getProducts = async (req, res, next) => {
       maxPrice: req.query.maxPrice,
       sortBy: req.query.sortBy,
       sortOrder: req.query.sortOrder,
-      limit: req.query.limit || 50,
-      offset: req.query.offset || 0,
+      limit: req.query.limit,
+      offset: req.query.offset,
       q: req.query.q
     };
 
@@ -177,7 +187,7 @@ const createProduct = async (req, res, next) => {
       price: basePrice,
       description: req.body.description,
       detailedDescription: req.body.detailedDescription,
-      category: req.body.category,
+      category: normalizeCategoryAlias(req.body.category),
       subcategory: req.body.subcategory,
       fabric: req.body.fabric,
       features: req.body.features || [],
@@ -219,6 +229,9 @@ const createProduct = async (req, res, next) => {
 const updateProduct = async (req, res, next) => {
   try {
     const updateData = { ...req.body };
+    if (updateData.category) {
+      updateData.category = normalizeCategoryAlias(updateData.category);
+    }
     const currentProduct = await Product.findById(req.params.id);
 
     if (!currentProduct) {
@@ -285,11 +298,14 @@ const updateProduct = async (req, res, next) => {
         // Save new image
         const newImageUrl = await ImageService.saveBase64Image(updateData.img, updateData.name);
         updateData.img = newImageUrl;
-        updateData.images = [newImageUrl];
+        if (!('images' in req.body)) {
+          const existingSecondary = Array.isArray(currentProduct.images) ? currentProduct.images.slice(1) : [];
+          updateData.images = [newImageUrl, ...existingSecondary].slice(0, 4);
+        }
         
         // Delete old image if it exists and is not a placeholder
         if (currentProduct && currentProduct.img && 
-            currentProduct.img.startsWith('/images/') && 
+            (currentProduct.img.startsWith('/uploads/') || currentProduct.img.startsWith('/images/')) && 
             !currentProduct.img.includes('placeholder')) {
           try {
             await ImageService.deleteImage(currentProduct.img);
@@ -381,7 +397,7 @@ const deleteProduct = async (req, res, next) => {
 };
 
 // Helper: keep only the 4 most recent new arrivals, un-mark older ones
-const enforceNewArrivalLimit = async (currentProductId = null) => {
+const enforceNewArrivalLimit = async (_currentProductId = null) => {
   try {
     const allProducts = await Product.findAllSimple();
     const newArrivals = allProducts
@@ -409,7 +425,7 @@ const getNewArrivals = async (req, res, next) => {
     const allProducts = await Product.findAllSimple();
     const flaggedNewArrivals = allProducts
       .filter(p => p.isNewArrival === true)
-      .sort((a, b) => new Date(b.newArrivalAddedAt) - new Date(a.newArrivalAddedAt))
+      .sort((a, b) => toTimestampMs(b.newArrivalAddedAt) - toTimestampMs(a.newArrivalAddedAt))
       .slice(0, 4);
 
     // Keep homepage stable at 4 cards by backfilling with most recent products.
@@ -417,8 +433,8 @@ const getNewArrivals = async (req, res, next) => {
     const recentFallback = allProducts
       .filter((p) => !selectedIds.has(String(p.id)))
       .sort((a, b) => {
-        const aTime = new Date(a.createdAt || a.newArrivalAddedAt || 0).getTime();
-        const bTime = new Date(b.createdAt || b.newArrivalAddedAt || 0).getTime();
+        const aTime = toTimestampMs(a.createdAt || a.newArrivalAddedAt);
+        const bTime = toTimestampMs(b.createdAt || b.newArrivalAddedAt);
         if (aTime !== bTime) return bTime - aTime;
         return Number(b.id || 0) - Number(a.id || 0);
       });
@@ -493,7 +509,7 @@ const updateProductStock = async (req, res, next) => {
 const getProductsByCategory = async (req, res, next) => {
   try {
     const filters = {
-      category: req.params.category,
+      category: normalizeCategoryAlias(req.params.category),
       limit: req.query.limit,
       offset: req.query.offset,
       sortBy: req.query.sortBy,

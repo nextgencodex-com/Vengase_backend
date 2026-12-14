@@ -27,7 +27,7 @@ const toDateObject = (value) => {
   return Number.isNaN(parsedDate.getTime()) ? null : parsedDate;
 };
 
-const listAllAuthUsers = async () => {
+const _listAllAuthUsers = async () => {
   const allUsers = [];
   let pageToken;
 
@@ -115,6 +115,13 @@ const signInUser = async (req, res, next) => {
 
     // Check if user profile exists
     let user = await User.getByUid(uid);
+
+    if (user && user.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'Account has been deactivated'
+      });
+    }
     
     if (!user) {
       // Create basic profile if it doesn't exist
@@ -166,9 +173,15 @@ const updateProfile = async (req, res, next) => {
     if (phone !== undefined) updateData.phone = phone;
     if (preferences !== undefined) updateData.preferences = preferences;
     
-    // If displayName is not provided but firstName/lastName are, generate it
-    if (!displayName && (firstName || lastName)) {
-      updateData.displayName = `${firstName || ''} ${lastName || ''}`.trim();
+    // If displayName is not provided but firstName/lastName are, merge with existing profile names
+    if (!displayName && (firstName !== undefined || lastName !== undefined)) {
+      const existingUser = await User.getByUid(uid);
+      const mergedFirst = firstName !== undefined ? firstName : (existingUser?.firstName || '');
+      const mergedLast = lastName !== undefined ? lastName : (existingUser?.lastName || '');
+      const combined = `${mergedFirst} ${mergedLast}`.trim();
+      if (combined) {
+        updateData.displayName = combined;
+      }
     }
 
     const updatedUser = await User.update(uid, updateData);
@@ -234,17 +247,25 @@ const addToCart = async (req, res, next) => {
     const { product, size, quantity } = req.body;
     const uid = req.user.uid;
 
-    if (!product || !size) {
+    if (!product || product.id === undefined || product.id === null || product.id === '' || !size) {
       return res.status(400).json({
         success: false,
-        error: 'Product and size are required'
+        error: 'Product with valid id and size are required'
+      });
+    }
+
+    const parsedQty = quantity === undefined ? 1 : Number(quantity);
+    if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 100) {
+      return res.status(400).json({
+        success: false,
+        error: 'Quantity must be a positive integer between 1 and 100'
       });
     }
 
     const cartItem = {
       ...product,
       size,
-      quantity: quantity || 1
+      quantity: parsedQty
     };
 
     const updatedCart = await User.addToCart(uid, cartItem);
@@ -315,7 +336,18 @@ const createAdmin = async (req, res, next) => {
     });
 
     // Set admin custom claims
-    await getAuth().setCustomUserClaims(userRecord.uid, { admin: true });
+    await getAuth().setCustomUserClaims(userRecord.uid, { admin: true, role: 'admin' });
+
+    try {
+      await Admin.create({
+        uid: userRecord.uid,
+        email: userRecord.email,
+        displayName: userRecord.displayName || 'Admin User',
+        emailVerified: userRecord.emailVerified
+      });
+    } catch (adminDocErr) {
+      logger.warn(`Failed to create Firestore admin profile for ${userRecord.uid}:`, adminDocErr.message);
+    }
 
     logger.info(`Admin user created: ${userRecord.uid}`);
 
@@ -347,8 +379,10 @@ const createAdmin = async (req, res, next) => {
 const verifyAdmin = async (req, res, next) => {
   try {
     const user = req.user;
+    const userRecord = await getAuth().getUser(user.uid);
+    const hasAdminClaim = userRecord.customClaims?.admin === true || userRecord.customClaims?.isAdmin === true;
 
-    if (!user.admin) {
+    if (!hasAdminClaim) {
       return res.status(403).json({
         success: false,
         error: 'Admin access required'
@@ -360,7 +394,7 @@ const verifyAdmin = async (req, res, next) => {
       data: {
         uid: user.uid,
         email: user.email,
-        admin: user.admin
+        admin: true
       }
     });
 
@@ -412,8 +446,15 @@ const revokeAdmin = async (req, res, next) => {
       });
     }
 
-    // Remove admin custom claims
-    await getAuth().setCustomUserClaims(uid, { admin: false });
+    // Remove admin custom claims and sync Firestore admins collection
+    await getAuth().setCustomUserClaims(uid, { admin: false, isAdmin: false, role: 'user' });
+    try {
+      await Admin.delete(uid);
+    } catch (adminDocErr) {
+      if (adminDocErr.message !== 'Admin not found in database') {
+        logger.warn(`Failed to remove Firestore admin doc for ${uid}:`, adminDocErr.message);
+      }
+    }
 
     logger.info(`Admin access revoked for user: ${uid}`);
 
@@ -472,17 +513,13 @@ const getAllUsers = async (req, res, next) => {
 
     const mergedProfiles = new Map();
 
-    const hardcodedAdminEmails = ['admin@vengase.com', 'test@admin.vengase.com', 'himsara@admin.vengase.com'];
-
     users.forEach((profile) => {
       const uid = profile?.uid || profile?.id;
       if (uid) {
-        const email = String(profile.email || '').trim().toLowerCase();
-        const isAdmin = hardcodedAdminEmails.includes(email);
         mergedProfiles.set(uid, {
           ...profile,
           uid,
-          role: isAdmin ? 'admin' : 'customer',
+          role: 'customer',
           source: 'user'
         });
       }
@@ -541,7 +578,7 @@ const getAllUsers = async (req, res, next) => {
         || toDateObject(profile.updatedAt)
         || new Date();
 
-      const isAdmin = profile.role === 'admin' || hardcodedAdminEmails.includes(emailKey);
+      const isAdmin = profile.role === 'admin';
 
       return {
         uid: userUid,

@@ -27,7 +27,12 @@ const createPromoCode = async (req, res, next) => {
     });
   } catch (error) {
     logger.error('Error in createPromoCode:', error);
-    if (error.message.includes('already exists') || error.message.includes('required') || error.message.includes('must')) {
+    if (
+      error.message.includes('already exists') ||
+      error.message.includes('required') ||
+      error.message.includes('must') ||
+      error.message.includes('cannot')
+    ) {
       return res.status(400).json({
         success: false,
         error: error.message
@@ -55,7 +60,12 @@ const updatePromoCode = async (req, res, next) => {
       });
     }
 
-    if (error.message.includes('already exists') || error.message.includes('must')) {
+    if (
+      error.message.includes('already exists') ||
+      error.message.includes('required') ||
+      error.message.includes('must') ||
+      error.message.includes('cannot')
+    ) {
       return res.status(400).json({
         success: false,
         error: error.message

@@ -8,7 +8,7 @@ const orderSchema = Joi.object({
     productId: Joi.any().required(),
     name: Joi.string().required(),
     price: Joi.number().required().min(0),
-    quantity: Joi.number().required().min(1),
+    quantity: Joi.number().integer().required().min(1),
     size: Joi.string().optional().allow(''),
     color: Joi.string().optional().allow(''),
     img: Joi.string().optional().allow('')
@@ -37,7 +37,7 @@ const paymentStatusUpdateSchema = Joi.object({
 });
 
 const validateOrder = (req, res, next) => {
-  const { error } = orderSchema.validate(req.body);
+  const { error, value } = orderSchema.validate(req.body);
   
   if (error) {
     return res.status(400).json({
@@ -46,11 +46,12 @@ const validateOrder = (req, res, next) => {
     });
   }
   
+  req.body = value;
   next();
 };
 
 const validateOrderStatusUpdate = (req, res, next) => {
-  const { error } = orderStatusUpdateSchema.validate(req.body);
+  const { error, value } = orderStatusUpdateSchema.validate(req.body);
   
   if (error) {
     return res.status(400).json({
@@ -59,11 +60,12 @@ const validateOrderStatusUpdate = (req, res, next) => {
     });
   }
   
+  req.body = value;
   next();
 };
 
 const validatePaymentStatusUpdate = (req, res, next) => {
-  const { error } = paymentStatusUpdateSchema.validate(req.body);
+  const { error, value } = paymentStatusUpdateSchema.validate(req.body);
   
   if (error) {
     return res.status(400).json({
@@ -72,6 +74,7 @@ const validatePaymentStatusUpdate = (req, res, next) => {
     });
   }
   
+  req.body = value;
   next();
 };
 

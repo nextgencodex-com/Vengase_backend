@@ -100,10 +100,7 @@ class Product {
         query = query.orderBy('createdAt', 'desc');
       }
 
-      if (filters.limit) {
-        query = query.limit(parseInt(filters.limit));
-      }
-
+      // Do NOT apply Firestore limit() before in-memory filters, sorting, and offset
       const snapshot = await query.get();
       let products = [];
       
@@ -124,22 +121,22 @@ class Product {
         );
       }
 
-      if (filters.minPrice) {
+      if (filters.minPrice !== undefined && filters.minPrice !== null && filters.minPrice !== '') {
         const minPrice = parseFloat(filters.minPrice);
-        products = products.filter(product => 
-          product.price >= minPrice
-        );
+        if (Number.isFinite(minPrice)) {
+          products = products.filter(product => Number(product.price) >= minPrice);
+        }
       }
 
-      if (filters.maxPrice) {
+      if (filters.maxPrice !== undefined && filters.maxPrice !== null && filters.maxPrice !== '') {
         const maxPrice = parseFloat(filters.maxPrice);
-        products = products.filter(product => 
-          product.price <= maxPrice
-        );
+        if (Number.isFinite(maxPrice)) {
+          products = products.filter(product => Number(product.price) <= maxPrice);
+        }
       }
 
       if (filters.q) {
-        const searchTerm = filters.q.toLowerCase();
+        const searchTerm = String(filters.q).toLowerCase();
         products = products.filter(product => 
           product.name?.toLowerCase().includes(searchTerm) ||
           product.description?.toLowerCase().includes(searchTerm) ||
@@ -150,32 +147,38 @@ class Product {
         );
       }
 
-      // Apply sorting if requested (in memory)
+      // Apply null-safe sorting if requested (in memory)
       if (filters.sortBy) {
         const sortOrder = filters.sortOrder === 'desc' ? 'desc' : 'asc';
         products.sort((a, b) => {
           const aVal = a[filters.sortBy];
           const bVal = b[filters.sortBy];
-          
-          if (typeof aVal === 'string') {
-            return sortOrder === 'asc' 
-              ? aVal.localeCompare(bVal)
-              : bVal.localeCompare(aVal);
-          } else {
-            return sortOrder === 'asc' 
-              ? aVal - bVal
-              : bVal - aVal;
+
+          if (aVal == null && bVal == null) return 0;
+          if (aVal == null) return 1;
+          if (bVal == null) return -1;
+
+          if (typeof aVal === 'string' || typeof bVal === 'string') {
+            const aStr = String(aVal);
+            const bStr = String(bVal);
+            return sortOrder === 'asc'
+              ? aStr.localeCompare(bStr)
+              : bStr.localeCompare(aStr);
           }
+          return sortOrder === 'asc'
+            ? Number(aVal) - Number(bVal)
+            : Number(bVal) - Number(aVal);
         });
       } else {
         // Default sort by id
-        products.sort((a, b) => a.id - b.id);
+        products.sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
       }
 
-      // Apply offset after sorting
-      if (filters.offset) {
-        const offset = parseInt(filters.offset);
-        products = products.slice(offset);
+      // Apply offset and limit AFTER filtering and sorting
+      const offset = filters.offset ? Math.max(0, parseInt(filters.offset, 10) || 0) : 0;
+      const limit = filters.limit ? Math.max(0, parseInt(filters.limit, 10) || 0) : 0;
+      if (offset > 0 || limit > 0) {
+        products = limit > 0 ? products.slice(offset, offset + limit) : products.slice(offset);
       }
 
       return products;

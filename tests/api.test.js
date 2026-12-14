@@ -1,3 +1,24 @@
+process.env.NODE_ENV = 'test';
+
+jest.mock('../config/firebase', () => ({
+  initializeFirebase: jest.fn(),
+  getAuth: () => ({ verifyIdToken: jest.fn(), getUser: jest.fn() }),
+  getFirestore: () => ({
+    collection: () => ({
+      where: () => ({
+        get: jest.fn().mockResolvedValue({ forEach: jest.fn(), docs: [], size: 0 })
+      }),
+      orderBy: () => ({
+        get: jest.fn().mockResolvedValue({ forEach: jest.fn(), docs: [], size: 0 })
+      }),
+      doc: () => ({
+        get: jest.fn().mockResolvedValue({ exists: false })
+      }),
+      get: jest.fn().mockResolvedValue({ forEach: jest.fn(), docs: [], size: 0 })
+    })
+  })
+}));
+
 const request = require('supertest');
 const app = require('../server');
 

@@ -8,7 +8,6 @@
     "dev": "nodemon server.js",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:resend": "node scripts/test-resend.js",
     "test:dual-email": "node scripts/test-dual-email-providers.js",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix"

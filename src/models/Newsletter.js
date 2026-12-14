@@ -28,10 +28,7 @@ class Newsletter {
       const existingDoc = await docRef.get();
 
       if (existingDoc.exists) {
-        // If phone is provided and differs, update it
-        if (phone && phone !== existingDoc.data().phone) {
-          await docRef.update({ phone, updatedAt: new Date() });
-        }
+        // Do not allow unauthenticated duplicate requests to overwrite an existing subscriber's phone
         return {
           success: false,
           message: 'Email already subscribed to newsletter',
@@ -175,10 +172,18 @@ class Newsletter {
   async exportAllAsArray() {
     try {
       const subscriptions = await this.getAll();
+      const formatSubDate = (val) => {
+        if (!val) return '';
+        if (typeof val.toDate === 'function') return val.toDate().toLocaleDateString();
+        if (typeof val._seconds === 'number') return new Date(val._seconds * 1000).toLocaleDateString();
+        if (typeof val.seconds === 'number') return new Date(val.seconds * 1000).toLocaleDateString();
+        const parsed = new Date(val);
+        return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString();
+      };
       return subscriptions.map(sub => ({
         Email: sub.email,
         Phone: sub.phone || '',
-        'Subscribed Date': sub.subscribedAt ? new Date(sub.subscribedAt.toDate()).toLocaleDateString() : '',
+        'Subscribed Date': formatSubDate(sub.subscribedAt),
         Status: sub.status
       }));
     } catch (error) {

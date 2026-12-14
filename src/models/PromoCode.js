@@ -42,12 +42,16 @@ class PromoCode {
       discountType: payload.discountType || existing?.discountType || 'percentage',
       discountValue: this.sanitizeNumber(payload.discountValue, existing?.discountValue ?? 0),
       minOrderAmount: this.sanitizeNumber(payload.minOrderAmount, existing?.minOrderAmount ?? 0),
-      maxDiscountAmount: payload.maxDiscountAmount === null || payload.maxDiscountAmount === ''
-        ? null
-        : this.sanitizeNumber(payload.maxDiscountAmount, existing?.maxDiscountAmount ?? 0),
-      usageLimit: payload.usageLimit === null || payload.usageLimit === ''
-        ? null
-        : this.sanitizeNumber(payload.usageLimit, existing?.usageLimit ?? 0),
+      maxDiscountAmount: payload.maxDiscountAmount === undefined
+        ? (existing?.maxDiscountAmount ?? null)
+        : (payload.maxDiscountAmount === null || payload.maxDiscountAmount === ''
+          ? null
+          : this.sanitizeNumber(payload.maxDiscountAmount, null)),
+      usageLimit: payload.usageLimit === undefined
+        ? (existing?.usageLimit ?? null)
+        : (payload.usageLimit === null || payload.usageLimit === ''
+          ? null
+          : this.sanitizeNumber(payload.usageLimit, null)),
       usedCount: this.sanitizeNumber(existing?.usedCount, 0),
       isActive: payload.isActive !== undefined ? Boolean(payload.isActive) : Boolean(existing?.isActive ?? true),
       startsAt: payload.startsAt !== undefined ? this.sanitizeDate(payload.startsAt) : (existing?.startsAt || null),
@@ -133,7 +137,7 @@ class PromoCode {
       const promoCodes = [];
 
       snapshot.forEach((doc) => {
-        promoCodes.push(doc.data());
+        promoCodes.push({ id: doc.id, ...doc.data() });
       });
 
       promoCodes.sort((a, b) => {
@@ -153,7 +157,7 @@ class PromoCode {
     try {
       const db = getFirestore();
       const doc = await db.collection(this.collection).doc(id).get();
-      return doc.exists ? doc.data() : null;
+      return doc.exists ? { id: doc.id, ...doc.data() } : null;
     } catch (error) {
       logger.error('Error finding promo code by ID:', error);
       throw error;
@@ -172,7 +176,8 @@ class PromoCode {
         .get();
 
       if (!snapshot.empty) {
-        return snapshot.docs[0].data();
+        const matched = snapshot.docs[0];
+        return { id: matched.id, ...matched.data() };
       }
 
       // Backward compatibility for existing documents that may store code in
@@ -183,7 +188,7 @@ class PromoCode {
         return this.normalizeCode(data.code) === normalized;
       });
 
-      return fallbackDoc ? fallbackDoc.data() : null;
+      return fallbackDoc ? { id: fallbackDoc.id, ...fallbackDoc.data() } : null;
     } catch (error) {
       logger.error('Error finding promo code by code:', error);
       throw error;
@@ -343,6 +348,33 @@ class PromoCode {
       return nextUsedCount;
     } catch (error) {
       logger.error('Error incrementing promo usage:', error);
+      throw error;
+    }
+  }
+
+  async decrementUsage(id) {
+    try {
+      const db = getFirestore();
+      const promoRef = db.collection(this.collection).doc(id);
+
+      const nextUsedCount = await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(promoRef);
+        if (!doc.exists) {
+          return 0;
+        }
+        const promo = doc.data();
+        const currentUsed = this.sanitizeNumber(promo.usedCount ?? promo.usageCount, 0);
+        const updatedCount = Math.max(0, currentUsed - 1);
+        transaction.update(promoRef, {
+          usedCount: updatedCount,
+          updatedAt: new Date()
+        });
+        return updatedCount;
+      });
+
+      return nextUsedCount;
+    } catch (error) {
+      logger.error('Error decrementing promo usage:', error);
       throw error;
     }
   }

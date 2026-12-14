@@ -19,10 +19,34 @@ const errorHandler = (err, req, res, next) => {
     error = { message, statusCode: 400 };
   }
 
-  // Mongoose validation error
-  if (err.name === 'ValidationError') {
-    const message = Object.values(err.errors).map(val => val.message).join(', ');
+  // Multer upload errors & disallowed file type errors
+  if (err.name === 'MulterError') {
+    const message = err.code === 'LIMIT_FILE_SIZE'
+      ? 'File size too large. Maximum 5MB allowed.'
+      : err.message;
     error = { message, statusCode: 400 };
+  } else if (err.message && err.message.includes('image files are allowed')) {
+    error = { message: err.message, statusCode: 400 };
+  }
+
+  // CORS origin rejection
+  if (err.message && err.message.includes('not allowed by CORS')) {
+    error = { message: err.message, statusCode: 403 };
+  }
+
+  // Joi or Mongoose validation error
+  if (err.isJoi || err.name === 'ValidationError') {
+    const message = Array.isArray(err.details)
+      ? err.details.map(val => val.message).join(', ')
+      : (err.errors && typeof err.errors === 'object'
+        ? Object.values(err.errors).map(val => val.message).join(', ')
+        : err.message);
+    error = { message, statusCode: 400 };
+  }
+
+  // Firestore NOT_FOUND (gRPC status code 5)
+  if (err.code === 5) {
+    error = { message: 'Resource not found', statusCode: 404 };
   }
 
   // Firebase errors

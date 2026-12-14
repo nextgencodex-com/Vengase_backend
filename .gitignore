@@ -113,7 +113,6 @@ dist/
 # Temporary files
 tmp/
 temp/
-config.bat
 
 # Environment & secrets
 .env

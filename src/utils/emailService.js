@@ -3,16 +3,33 @@ const emailjs = require('@emailjs/nodejs');
 const logger = require('./logger');
 const Order = require('../models/Order');
 
-// Use API key from environment only.
-const resendApiKey = process.env.RESEND_API_KEY;
-const resend = new Resend(resendApiKey);
+// Lazy Resend client so importing this module never crashes when RESEND_API_KEY is unset.
+let resendClient = null;
+const getResendApiKey = () => process.env.RESEND_API_KEY || '';
+const getResendClient = () => {
+  const apiKey = getResendApiKey();
+  if (!apiKey) return null;
+  if (!resendClient) {
+    resendClient = new Resend(apiKey);
+  }
+  return resendClient;
+};
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'wevengase@gmail.com';
 const FROM_EMAIL = process.env.FROM_EMAIL || 'Vengase <orders@vengase.com>';
 const RESEND_FALLBACK_FROM = process.env.RESEND_FALLBACK_FROM || 'onboarding@resend.dev';
 const WEBSITE_LINK = process.env.WEBSITE_LINK || 'https://vengase.com';
+const API_PUBLIC_URL = (process.env.API_PUBLIC_URL || 'https://api.vengase.com').replace(/\/$/, '');
 const DEFAULT_LOGO_URL = `${WEBSITE_LINK.replace(/\/$/, '')}/images/logo.png`;
 const LOGO_URL = process.env.EMAIL_LOGO_URL || DEFAULT_LOGO_URL;
+
+const resolveAbsoluteImageUrl = (rawUrl) => {
+  const cleaned = String(rawUrl || '').trim();
+  if (!cleaned) return DEFAULT_LOGO_URL;
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  const base = cleaned.startsWith('/uploads/') ? API_PUBLIC_URL : WEBSITE_LINK.replace(/\/$/, '');
+  return `${base}${cleaned.startsWith('/') ? '' : '/'}${cleaned}`;
+};
 const EMAILJS_SERVICE_ID = process.env.EMAILJS_SERVICE_ID;
 const EMAILJS_TEMPLATE_ID = process.env.EMAILJS_TEMPLATE_ID;
 const EMAILJS_PUBLIC_KEY = process.env.EMAILJS_PUBLIC_KEY;
@@ -22,7 +39,7 @@ const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;')
-  .replace(/\"/g, '&quot;')
+  .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
 const formatCurrency = (value) => {
@@ -38,9 +55,9 @@ const getItemsSubtotal = (items = []) => {
   }, 0);
 };
 
-const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee, total }) => {
+const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee, discountAmount = 0, promoCode = null, total }) => {
   const rows = (items || []).map((item) => {
-    const imageUrl = item.img || item.imagePath || item.image || '/images/FeaturedProducts/prod1.png';
+    const imageUrl = resolveAbsoluteImageUrl(item.img || item.imagePath || item.image);
     return `
       <table style="width: 100%; border-collapse: collapse">
         <tr style="vertical-align: top">
@@ -111,6 +128,13 @@ const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee
         <div style="border-top: 2px solid #333"></div>
       </div>
       <table style="border-collapse: collapse; width: 100%; text-align: right">
+        ${Number(discountAmount) > 0 ? `
+        <tr>
+          <td style="width: 60%"></td>
+          <td>Discount${promoCode ? ` (${escapeHtml(promoCode)})` : ''}</td>
+          <td style="padding: 8px; white-space: nowrap; color: #16a34a">- LKR ${formatCurrency(discountAmount)}</td>
+        </tr>
+        ` : ''}
         <tr>
           <td style="width: 60%"></td>
           <td>Delivery Fee</td>
@@ -153,6 +177,10 @@ const assertResendSuccess = (response, label, recipient) => {
 };
 
 const sendResendWithFallback = async ({ to, subject, html }) => {
+  const resend = getResendClient();
+  if (!resend) {
+    throw new Error('RESEND_API_KEY is not configured');
+  }
   const primary = await resend.emails.send({
     from: FROM_EMAIL,
     to,
@@ -182,6 +210,7 @@ const sendResendWithFallback = async ({ to, subject, html }) => {
  */
 const sendOrderConfirmationEmails = async (orderId, options = {}) => {
   try {
+    const resendApiKey = getResendApiKey();
     if (!resendApiKey && !EMAILJS_SERVICE_ID) {
       logger.error('Neither Resend nor EmailJS are fully configured. Email sending skipped.');
       return { success: false };
@@ -225,9 +254,12 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
     const totalNumeric = Number(orderData.totalAmount || 0);
     const totalAmount = Number.isFinite(totalNumeric) ? `LKR ${totalNumeric.toFixed(2)}` : 'N/A';
     const itemsSubtotal = getItemsSubtotal(orderData.items || []);
-    const explicitDeliveryFee = Number(orderData.deliveryFee ?? orderData.shippingAmount);
+    const discountAmount = Number(orderData.discountAmount || 0);
+    const rawDeliveryFee = orderData.deliveryFee ?? orderData.shippingAmount;
+    const hasExplicitDelivery = rawDeliveryFee !== undefined && rawDeliveryFee !== null && rawDeliveryFee !== '';
+    const explicitDeliveryFee = hasExplicitDelivery ? Number(rawDeliveryFee) : NaN;
     const inferredDeliveryFee = Number.isFinite(totalNumeric)
-      ? Math.max(0, totalNumeric - itemsSubtotal)
+      ? Math.max(0, totalNumeric - Math.max(0, itemsSubtotal - (Number.isFinite(discountAmount) ? discountAmount : 0)))
       : 0;
     const deliveryFee = Number.isFinite(explicitDeliveryFee) ? explicitDeliveryFee : inferredDeliveryFee;
     
@@ -244,8 +276,8 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
           <tbody>
             ${orderData.items.map(item => `
               <tr style="border-bottom: 1px solid #ddd;">
-                <td style="padding: 8px;">${item.name || 'Item'}</td>
-                <td style="padding: 8px;">${item.quantity || 1}</td>
+                <td style="padding: 8px;">${escapeHtml(item.name || 'Item')}</td>
+                <td style="padding: 8px;">${escapeHtml(item.quantity || 1)}</td>
                 <td style="padding: 8px;">${item.price ? `LKR ${parseFloat(item.price).toFixed(2)}` : 'N/A'}</td>
               </tr>
             `).join('')}
@@ -272,15 +304,16 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
         <h3 style="margin-top: 0; border-bottom: 1px solid #ccc; padding-bottom: 5px;">Order Summary</h3>
         ${itemsListHtml}
         <p><strong>Items Subtotal:</strong> LKR ${formatCurrency(itemsSubtotal)}</p>
+        ${discountAmount > 0 ? `<p><strong>Discount${orderData.promoCode ? ` (${escapeHtml(orderData.promoCode)})` : ''}:</strong> - LKR ${formatCurrency(discountAmount)}</p>` : ''}
         <p><strong>Delivery Fee:</strong> LKR ${formatCurrency(deliveryFee)}</p>
-        <p><strong>Total Amount:</strong> ${totalAmount}</p>
-        <p><strong>Payment Method:</strong> ${orderData.paymentMethod ? orderData.paymentMethod.toUpperCase() : 'N/A'}</p>
+        <p><strong>Total Amount:</strong> ${escapeHtml(totalAmount)}</p>
+        <p><strong>Payment Method:</strong> ${escapeHtml(orderData.paymentMethod ? orderData.paymentMethod.toUpperCase() : 'N/A')}</p>
         
         <h3 style="margin-top: 20px; border-bottom: 1px solid #ccc; padding-bottom: 5px;">Shipping Details</h3>
-        <p style="margin: 5px 0;"><strong>Name:</strong> ${customerName}</p>
-        <p style="margin: 5px 0;"><strong>Email:</strong> ${customerEmail || 'Not provided'}</p>
-        <p style="margin: 5px 0;"><strong>Phone:</strong> ${phone}</p>
-        <p style="margin: 5px 0;"><strong>Address:</strong> ${address}</p>
+        <p style="margin: 5px 0;"><strong>Name:</strong> ${escapeHtml(customerName)}</p>
+        <p style="margin: 5px 0;"><strong>Email:</strong> ${escapeHtml(customerEmail || 'Not provided')}</p>
+        <p style="margin: 5px 0;"><strong>Phone:</strong> ${escapeHtml(phone)}</p>
+        <p style="margin: 5px 0;"><strong>Address:</strong> ${escapeHtml(address)}</p>
       </div>
     `;
 
@@ -291,6 +324,8 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       customerEmail: customerEmail || 'Not provided',
       items: orderData.items,
       deliveryFee,
+      discountAmount,
+      promoCode: orderData.promoCode || null,
       total: orderData.totalAmount || 0
     });
 
@@ -303,7 +338,7 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       logo_url: LOGO_URL,
       order_id: orderId,
       orders: (orderData.items || []).map((item) => ({
-        image_url: item.img || item.imagePath || item.image || '/images/FeaturedProducts/prod1.png',
+        image_url: resolveAbsoluteImageUrl(item.img || item.imagePath || item.image),
         name: item.name || 'Item',
         units: item.quantity || 1,
         price: formatCurrency(item.price)

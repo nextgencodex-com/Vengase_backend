@@ -1,9 +1,21 @@
+const { getAuth } = require('../../config/firebase');
 const Order = require('../models/Order');
 const PromoCode = require('../models/PromoCode');
 const Product = require('../models/Product');
 const logger = require('../utils/logger');
 const { auditLog } = require('../utils/auditLogger');
 const { sendOrderConfirmationEmails } = require('../utils/emailService');
+
+const isLiveAdmin = async (user) => {
+  if (!user?.uid) return false;
+  try {
+    const userRecord = await getAuth().getUser(user.uid);
+    return userRecord?.customClaims?.admin === true || userRecord?.customClaims?.isAdmin === true;
+  } catch (err) {
+    logger.warn(`Live admin check failed for ${user.uid}: ${err.message}`);
+    return false;
+  }
+};
 
 const STANDARD_SHIPPING_FEE = Number(process.env.STANDARD_SHIPPING_FEE || 399);
 
@@ -69,6 +81,18 @@ const createOrder = async (req, res, next) => {
         });
       }
 
+      // Per-size stock availability check (when product tracks size stock)
+      const stockMap = catalogProduct.stock && typeof catalogProduct.stock === 'object' ? catalogProduct.stock : null;
+      if (stockMap && Object.keys(stockMap).length > 0 && item.size) {
+        const availableForSize = Number(stockMap[item.size] ?? 0);
+        if (!Number.isFinite(availableForSize) || availableForSize < quantity) {
+          return res.status(400).json({
+            success: false,
+            error: `Insufficient stock for ${catalogProduct.name} (Size ${item.size})`
+          });
+        }
+      }
+
       const authoritativePrice = resolveAuthoritativeUnitPrice(catalogProduct);
       computedSubtotal += authoritativePrice * quantity;
 
@@ -79,7 +103,8 @@ const createOrder = async (req, res, next) => {
         quantity,
         size: item.size || '',
         color: item.color || '',
-        img: catalogProduct.img || item.img || ''
+        img: catalogProduct.img || item.img || '',
+        _stockSnapshot: stockMap
       });
     }
 
@@ -121,11 +146,13 @@ const createOrder = async (req, res, next) => {
 
     logger.info(`Create order request received. paymentMethod(raw='${req.body.paymentMethod || ''}', normalized='${normalizedPaymentMethod || ''}'), userEmail='${req.body.userEmail || ''}', serverTotal=${finalTotalAmount}`);
 
+    const sanitizedItems = verifiedItems.map(({ _stockSnapshot, ...rest }) => rest);
+
     const orderData = {
       userId: req.user?.uid || null, // From optionalAuth middleware (null for guest checkout)
       userEmail: req.body.userEmail,
       userName: req.body.userName,
-      items: verifiedItems,
+      items: sanitizedItems,
       subtotalAmount,
       shippingAmount,
       discountAmount,
@@ -138,7 +165,41 @@ const createOrder = async (req, res, next) => {
       notes: req.body.notes
     };
 
-    const order = await Order.create(orderData);
+    let order;
+    try {
+      order = await Order.create(orderData);
+    } catch (createErr) {
+      // Roll back reserved promo usage if order persistence fails
+      if (promoCodeId && typeof PromoCode.decrementUsage === 'function') {
+        try {
+          await PromoCode.decrementUsage(promoCodeId);
+        } catch (rollbackErr) {
+          logger.error(`Failed to roll back promo usage for ${promoCodeId}:`, rollbackErr);
+        }
+      }
+      throw createErr;
+    }
+
+    // Decrement per-size product stock for items tracking inventory
+    const stockUpdatesByProduct = new Map();
+    for (const item of verifiedItems) {
+      if (item._stockSnapshot && item.size && Object.prototype.hasOwnProperty.call(item._stockSnapshot, item.size)) {
+        const key = String(item.productId);
+        const currentStock = stockUpdatesByProduct.get(key) || {
+          productId: item.productId,
+          stock: { ...item._stockSnapshot }
+        };
+        currentStock.stock[item.size] = Math.max(0, Number(currentStock.stock[item.size] || 0) - item.quantity);
+        stockUpdatesByProduct.set(key, currentStock);
+      }
+    }
+    for (const { productId: pid, stock: updatedStock } of stockUpdatesByProduct.values()) {
+      try {
+        await Product.updateStock(pid, updatedStock);
+      } catch (stockErr) {
+        logger.error(`Failed to decrement stock for product ${pid}:`, stockErr);
+      }
+    }
 
     // If order is Cash on Delivery, send confirmation email immediately
     if (normalizedPaymentMethod === 'cod' || normalizedPaymentMethod === 'cash_on_delivery') {
@@ -199,8 +260,17 @@ const getOrderById = async (req, res, next) => {
       });
     }
 
-    // Check if user is admin or order owner
-    if (!req.user?.isAdmin && !req.user?.admin && req.user?.uid !== order.userId) {
+    // Check live admin claims or order ownership (UID match or verified-email match on guest order)
+    const callerIsAdmin = await isLiveAdmin(req.user);
+    const matchesUid = Boolean(order.userId && req.user?.uid === order.userId);
+    const matchesGuestEmail = Boolean(
+      !order.userId &&
+      req.user?.email &&
+      req.user?.email_verified !== false &&
+      String(order.userEmail || '').trim().toLowerCase() === String(req.user.email).trim().toLowerCase()
+    );
+
+    if (!callerIsAdmin && !matchesUid && !matchesGuestEmail) {
       return res.status(403).json({
         success: false,
         error: 'Not authorized to view this order'
@@ -221,15 +291,21 @@ const getOrderById = async (req, res, next) => {
 const getUserOrders = async (req, res, next) => {
   try {
     const userId = req.params.userId;
-    const userEmail = req.user?.email || req.query?.email;
+    const isSelf = req.user?.uid === userId || (req.user?.email && req.user.email === userId);
+    const callerIsAdmin = isSelf ? false : await isLiveAdmin(req.user);
 
-    // Check if user is admin or requesting their own orders
-    if (!req.user?.isAdmin && !req.user?.admin && req.user?.uid !== userId && req.user?.email !== userId) {
+    // Check if user is live admin or requesting their own orders
+    if (!callerIsAdmin && !isSelf) {
       return res.status(403).json({
         success: false,
         error: 'Not authorized to view these orders'
       });
     }
+
+    // Never leak an admin's own email when querying another customer's orders
+    const userEmail = isSelf
+      ? (req.user?.email || null)
+      : (req.query?.email || null);
 
     const orders = await Order.findByUserId(userId, userEmail);
 
@@ -266,6 +342,9 @@ const updateOrderStatus = async (req, res, next) => {
       message: `Order status updated to ${status}`
     });
   } catch (error) {
+    if (error.message === 'Order not found') {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
     logger.error('Error in updateOrderStatus:', error);
     next(error);
   }
@@ -311,6 +390,9 @@ const updatePaymentStatus = async (req, res, next) => {
       message: `Payment status updated to ${normalizedStatus}`
     });
   } catch (error) {
+    if (error.message === 'Order not found') {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
     logger.error('Error in updatePaymentStatus:', error);
     next(error);
   }
@@ -343,6 +425,9 @@ const deleteOrder = async (req, res, next) => {
       message: `Order ${orderId} deleted successfully`
     });
   } catch (error) {
+    if (error.message === 'Order not found') {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
     logger.error('Error in deleteOrder:', error);
     next(error);
   }

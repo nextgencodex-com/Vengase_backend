@@ -13,7 +13,21 @@ class Order {
       const today = new Date();
       const dateStr = today.toISOString().slice(0, 10).replace(/-/g, ''); // YYYYMMDD
       
-      // Find the highest order number for today
+      // Use atomic daily counter transaction when available to prevent concurrent ID overwrites
+      if (typeof db.runTransaction === 'function') {
+        const counterRef = db.collection('_counters').doc(`orders-${dateStr}`);
+        const seq = await db.runTransaction(async (tx) => {
+          const counterDoc = await tx.get(counterRef);
+          const next = (counterDoc.exists ? Number(counterDoc.data().seq || 0) : 0) + 1;
+          tx.set(counterRef, { seq: next, updatedAt: new Date() }, { merge: true });
+          return next;
+        });
+        const orderId = `ORD-${dateStr}-${String(seq).padStart(5, '0')}`;
+        logger.info(`Generated order ID: ${orderId}`);
+        return orderId;
+      }
+
+      // Fallback when runTransaction is unavailable
       const snapshot = await db.collection(this.collection)
         .where('orderId', '>=', `ORD-${dateStr}-00000`)
         .where('orderId', '<=', `ORD-${dateStr}-99999`)
@@ -375,13 +389,11 @@ class Order {
 
   async delete(orderId) {
     try {
-      const db = getFirestore();
-      const orderRef = db.collection(this.collection).doc(orderId);
-      const doc = await orderRef.get();
-      if (!doc.exists) {
+      const resolved = await this._resolveRef(orderId);
+      if (!resolved) {
         throw new Error('Order not found');
       }
-      await orderRef.delete();
+      await resolved.ref.delete();
       logger.info(`Order ${orderId} deleted successfully`);
       return true;
     } catch (error) {

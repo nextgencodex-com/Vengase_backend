@@ -111,12 +111,13 @@ const exportSubscriptions = async (req, res, next) => {
       return `"${neutralized.replace(/"/g, '""')}"`;
     };
 
-    const headers = ['Email', 'Subscribed Date', 'Status'];
+    const headers = ['Email', 'Phone', 'Subscribed Date', 'Status'];
     const csvContent = [
       headers.join(','),
       ...subscriptions.map(sub =>
         [
           sanitizeCsvCell(sub.Email),
+          sanitizeCsvCell(sub.Phone || ''),
           sanitizeCsvCell(sub['Subscribed Date']),
           sanitizeCsvCell(sub.Status)
         ].join(',')

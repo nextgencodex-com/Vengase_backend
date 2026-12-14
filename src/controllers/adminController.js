@@ -162,25 +162,27 @@ const makeAdmin = async (req, res, next) => {
 // @access  Private (Admin only)
 const listAdmins = async (req, res, next) => {
   try {
-    const listUsersResult = await getAuth().listUsers(1000);
-    
     const adminUsers = [];
-    
-    for (const userRecord of listUsersResult.users) {
-      const user = await getAuth().getUser(userRecord.uid);
-      if (user.customClaims && user.customClaims.admin) {
-        adminUsers.push({
-          uid: user.uid,
-          email: user.email,
-          displayName: user.displayName,
-          emailVerified: user.emailVerified,
-          disabled: user.disabled,
-          createdAt: user.metadata.creationTime,
-          lastSignIn: user.metadata.lastSignInTime,
-          customClaims: user.customClaims
-        });
+    let pageToken;
+
+    do {
+      const listUsersResult = await getAuth().listUsers(1000, pageToken);
+      for (const userRecord of listUsersResult.users) {
+        if (userRecord.customClaims && (userRecord.customClaims.admin === true || userRecord.customClaims.isAdmin === true)) {
+          adminUsers.push({
+            uid: userRecord.uid,
+            email: userRecord.email,
+            displayName: userRecord.displayName,
+            emailVerified: userRecord.emailVerified,
+            disabled: userRecord.disabled,
+            createdAt: userRecord.metadata?.creationTime,
+            lastSignIn: userRecord.metadata?.lastSignInTime,
+            customClaims: userRecord.customClaims
+          });
+        }
       }
-    }
+      pageToken = listUsersResult.pageToken;
+    } while (pageToken);
 
     res.status(200).json({
       success: true,
@@ -212,12 +214,22 @@ const removeAdmin = async (req, res, next) => {
     // Check if user exists
     const userRecord = await getAuth().getUser(uid);
 
-    // Remove admin custom claims
+    // Remove admin custom claims (both admin and isAdmin)
     await getAuth().setCustomUserClaims(uid, { 
       admin: false,
+      isAdmin: false,
       role: 'user',
       demotedAt: new Date().toISOString()
     });
+
+    // Keep Firestore admins collection in sync
+    try {
+      await Admin.delete(uid);
+    } catch (dbErr) {
+      if (dbErr.message !== 'Admin not found in database') {
+        logger.warn(`Failed to remove admin doc for ${uid}:`, dbErr.message);
+      }
+    }
 
     logger.info(`Admin privileges removed: ${userRecord.email} (${uid})`);
 

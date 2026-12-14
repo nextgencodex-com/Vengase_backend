@@ -109,7 +109,7 @@ if (!process.env.PAYZY_SECRET_KEY) {
 
 exports.generatePaymentPayload = async (req, res, next) => {
     try {
-        const { orderId, amount, customerDetails } = req.body;
+        const { orderId, customerDetails } = req.body;
 
         const clean = (value, fallback = '') => String(value ?? fallback).trim();
         const cleanPhone = (value) => clean(value).replace(/[^0-9]/g, '');
@@ -295,9 +295,12 @@ exports.paymentCallback = async (req, res, next) => {
 
 exports.generatePayzyPayload = async (req, res, next) => {
     try {
-        const { orderId, amount, customerDetails } = req.body;
+        const { orderId, customerDetails } = req.body;
         const customer = customerDetails || {};
-        const asString = (value, fallback = '') => String(value ?? fallback).trim();
+        const asString = (value, fallback = '') => {
+            const cleaned = String(value ?? '').trim();
+            return cleaned.length > 0 ? cleaned : fallback;
+        };
 
         if (!PAYZY_SECRET_KEY || !PAYZY_SHOP_ID) {
             logger.error('Payzy configuration missing in environment variables!');
@@ -312,19 +315,21 @@ exports.generatePayzyPayload = async (req, res, next) => {
         if (!order) {
             return res.status(404).json({ success: false, error: 'Order not found' });
         }
+        if (order.paymentMethod && order.paymentMethod !== 'payzy') {
+            return res.status(400).json({ success: false, error: 'Order is not a Payzy order' });
+        }
+        if (['paid', 'completed', 'refunded'].includes(order.paymentStatus) || order.orderStatus === 'cancelled') {
+            return res.status(409).json({ success: false, error: 'Order is not payable' });
+        }
         
         const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
         
         const x_test_mode = asString(PAYZY_TEST_MODE, 'on');
         const x_shopid = asString(PAYZY_SHOP_ID, '');
-        const orderTotal = Number(order.totalAmount);
-        const requestedAmount = Number(amount);
-        const effectiveAmount = Number.isFinite(orderTotal) && orderTotal > 0
-            ? orderTotal
-            : requestedAmount;
+        const effectiveAmount = Number(order.totalAmount);
 
         if (!Number.isFinite(effectiveAmount) || effectiveAmount <= 0) {
-            logger.warn(`Payzy payload rejected for order ${orderId}: invalid amount (orderTotal=${order.totalAmount}, requestedAmount=${amount})`);
+            logger.warn(`Payzy payload rejected for order ${orderId}: invalid amount (orderTotal=${order.totalAmount})`);
             return res.status(400).json({ success: false, error: 'Invalid order amount for Payzy' });
         }
 
@@ -397,7 +402,7 @@ exports.generatePayzyPayload = async (req, res, next) => {
             x_ship_to_zip, x_freight, x_platform, x_version
         };
 
-        // Save payment metadata for later verification; if this fails, continue checkout generation.
+        // Persist payment metadata before redirecting (fail closed so paid orders can always be verified)
         try {
             const { getFirestore } = require('../../config/firebase');
             const db = getFirestore();
@@ -411,7 +416,8 @@ exports.generatePayzyPayload = async (req, res, next) => {
             }
             await orderRef.update({ paymentMeta });
         } catch (metaErr) {
-            logger.warn(`Could not persist Payzy paymentMeta for order ${orderId}: ${metaErr.message}`);
+            logger.error(`Could not persist Payzy paymentMeta for order ${orderId}: ${metaErr.message}`);
+            return res.status(500).json({ success: false, error: 'Failed to prepare Payzy payment session. Please try again.' });
         }
 
         // Build Payload
@@ -615,7 +621,7 @@ const extractMintpayErrorMessage = (data) => {
 
 exports.generateMintpayPayload = async (req, res, next) => {
     try {
-        const { orderId, amount, customerDetails, items } = req.body;
+        const { orderId, customerDetails } = req.body;
         const customer = customerDetails || {};
         const asCleanString = (value, fallback = '') => {
             const s = String(value ?? '').trim();
@@ -639,22 +645,24 @@ exports.generateMintpayPayload = async (req, res, next) => {
         if (!order) {
             return res.status(404).json({ success: false, error: 'Order not found' });
         }
+        if (order.paymentMethod && order.paymentMethod !== 'mintpay') {
+            return res.status(400).json({ success: false, error: 'Order is not a Mintpay order' });
+        }
+        if (['paid', 'completed', 'refunded'].includes(order.paymentStatus) || order.orderStatus === 'cancelled') {
+            return res.status(409).json({ success: false, error: 'Order is not payable' });
+        }
 
         const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
-        const orderTotal = Number(order.totalAmount);
-        const requestedAmount = Number(amount);
-        const effectiveAmount = Number.isFinite(orderTotal) && orderTotal > 0
-            ? orderTotal
-            : requestedAmount;
+        const effectiveAmount = Number(order.totalAmount);
 
         if (!Number.isFinite(effectiveAmount) || effectiveAmount <= 0) {
             logger.warn(`Mintpay payload rejected for order ${orderId}: invalid amount`);
             return res.status(400).json({ success: false, error: 'Invalid order amount for Mintpay' });
         }
 
-        // Get customer IP address
-        const rawIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
-        const clientIp = rawIp.replace(/^.*:/, '') || '127.0.0.1';
+        // Extract customer IP address safely (strip only IPv4-mapped IPv6 prefix ::ffff:, preserve native IPv6)
+        const rawIp = String(req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || '127.0.0.1').trim();
+        const clientIp = rawIp.replace(/^::ffff:/i, '') || '127.0.0.1';
 
         // Clean customer telephone
         const rawPhone = customer.contact || order.phone || '0770000000';
@@ -678,8 +686,8 @@ exports.generateMintpayPayload = async (req, res, next) => {
             ? formatMintpayDate(new Date((order.createdAt._seconds || order.createdAt.seconds) * 1000))
             : (order.createdAt ? formatMintpayDate(new Date(order.createdAt)) : nowFormatted);
 
-        // Format order products
-        const orderItems = (Array.isArray(items) && items.length > 0) ? items : (order.items || []);
+        // Always use authoritative items saved on the order
+        const orderItems = (Array.isArray(order.items) && order.items.length > 0) ? order.items : [];
         const formattedProducts = orderItems.map((item, idx) => {
             const rawPrice = Number(item.price);
             const itemPrice = (Number.isFinite(rawPrice) && rawPrice > 0) ? rawPrice : 1;
@@ -743,10 +751,10 @@ exports.generateMintpayPayload = async (req, res, next) => {
         const purchaseId = responseData?.data?.id || responseData?.data?.uid;
         const checkoutLink = responseData?.data?.checkout_link;
 
-        if (checkoutLink) {
+        if (checkoutLink && purchaseId) {
             logger.info(`[Mintpay] Order submission success for ${orderId}, purchaseId: ${purchaseId}, checkout: ${checkoutLink}`);
 
-            // Persist paymentMeta in Firestore order
+            // Persist paymentMeta in Firestore order (fail closed so paid orders can always be verified/reconciled)
             try {
                 const { getFirestore } = require('../../config/firebase');
                 const db = getFirestore();
@@ -758,15 +766,25 @@ exports.generateMintpayPayload = async (req, res, next) => {
                         orderRef = snap.docs[0].ref;
                     }
                 }
+                const existingIds = Array.isArray(order.paymentMeta?.mintpay_purchase_ids)
+                    ? order.paymentMeta.mintpay_purchase_ids
+                    : (order.paymentMeta?.mintpay_purchase_id ? [order.paymentMeta.mintpay_purchase_id] : []);
+                const mintpayPurchaseIds = Array.from(new Set([...existingIds, purchaseId]));
                 await orderRef.update({
                     paymentMeta: {
+                        ...(order.paymentMeta || {}),
                         mintpay_purchase_id: purchaseId,
+                        mintpay_purchase_ids: mintpayPurchaseIds,
                         merchant_id: config.merchantId,
                         submitted_at: new Date()
                     }
                 });
             } catch (metaErr) {
-                logger.warn(`Could not persist Mintpay paymentMeta for order ${orderId}: ${metaErr.message}`);
+                logger.error(`Could not persist Mintpay paymentMeta for order ${orderId}: ${metaErr.message}`);
+                return res.status(500).json({
+                    success: false,
+                    error: 'Failed to prepare Mintpay payment session. Please try again.'
+                });
             }
 
             return res.status(200).json({
@@ -930,7 +948,10 @@ exports.generateOnepayPayload = async (req, res, next) => {
         }
         const config = getOnepayConfig();
         const formattedAmount = amount.toFixed(2);
-        const asCleanString = (value, fallback = '') => String(value ?? fallback).trim();
+        const asCleanString = (value, fallback = '') => {
+            const cleaned = String(value ?? '').trim();
+            return cleaned.length > 0 ? cleaned : fallback;
+        };
         const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
         const currency = 'LKR';
 
@@ -1013,11 +1034,16 @@ exports.generateOnepayPayload = async (req, res, next) => {
                         orderRef = snap.docs[0].ref;
                     }
                 }
+                const existingTxIds = Array.isArray(order.paymentMeta?.onepay_transaction_ids)
+                    ? order.paymentMeta.onepay_transaction_ids
+                    : (order.paymentMeta?.onepay_transaction_id ? [order.paymentMeta.onepay_transaction_id] : []);
+                const onepayTransactionIds = Array.from(new Set([...existingTxIds, transactionId]));
                 await orderRef.update({
                     paymentMethod: 'onepay',
                     paymentMeta: {
                         ...(order.paymentMeta || {}),
                         onepay_transaction_id: transactionId,
+                        onepay_transaction_ids: onepayTransactionIds,
                         onepay_initiated_at: new Date()
                     }
                 });
@@ -1063,8 +1089,19 @@ exports.generateOnepayPayload = async (req, res, next) => {
 // Both browser returns and webhooks verify the transaction saved at checkout.
 const verifyStoredOnepayPayment = async (order, incomingTransactionId) => {
     if (order.paymentStatus === 'refunded') return { success: false, payment_status: 'refunded' };
-    const transactionId = order.paymentMeta?.onepay_transaction_id;
-    if (!transactionId || (incomingTransactionId && incomingTransactionId !== transactionId)) {
+    const latestTxId = order.paymentMeta?.onepay_transaction_id;
+    const knownTxIds = Array.isArray(order.paymentMeta?.onepay_transaction_ids)
+        ? order.paymentMeta.onepay_transaction_ids
+        : (latestTxId ? [latestTxId] : []);
+
+    let transactionId = latestTxId;
+    if (incomingTransactionId) {
+        if (!knownTxIds.includes(incomingTransactionId)) {
+            return { success: false, payment_status: order.paymentStatus || 'pending' };
+        }
+        transactionId = incomingTransactionId;
+    }
+    if (!transactionId) {
         return { success: false, payment_status: order.paymentStatus || 'pending' };
     }
     if (!['paid', 'completed'].includes(order.paymentStatus)) {
@@ -1097,10 +1134,15 @@ exports.onepayCallback = async (req, res) => {
         const body = { ...req.query, ...req.body };
         const transactionId = String(body.transaction_id || body.ipg_transaction_id || body.data?.transaction_id || '').trim();
         if (!transactionId) return res.status(400).json({ success: false, error: 'Transaction ID required' });
-        // Resolve by the stored transaction, never trust callback order IDs or status.
+        // Resolve by stored transaction IDs array first (handles retries), with fallback to legacy single field
         const { getFirestore } = require('../../config/firebase');
-        const snap = await getFirestore().collection('orders')
-            .where('paymentMeta.onepay_transaction_id', '==', transactionId).limit(1).get();
+        const ordersCol = getFirestore().collection('orders');
+        let snap = await ordersCol
+            .where('paymentMeta.onepay_transaction_ids', 'array-contains', transactionId).limit(1).get();
+        if (snap.empty) {
+            snap = await ordersCol
+                .where('paymentMeta.onepay_transaction_id', '==', transactionId).limit(1).get();
+        }
         if (snap.empty) return res.status(404).json({ success: false, error: 'OnePay order not found' });
         const order = snap.docs[0].data();
         if (order.paymentMethod !== 'onepay') return res.status(400).json({ success: false, error: 'Invalid payment method' });

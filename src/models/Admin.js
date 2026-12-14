@@ -172,8 +172,15 @@ class Admin {
           activeAdmins++;
         }
         
-        if (data.lastLogin && data.lastLogin.toDate() > thirtyDaysAgo) {
-          recentLogins++;
+        if (data.lastLogin) {
+          const loginDate = typeof data.lastLogin.toDate === 'function'
+            ? data.lastLogin.toDate()
+            : (typeof data.lastLogin._seconds === 'number'
+              ? new Date(data.lastLogin._seconds * 1000)
+              : new Date(data.lastLogin));
+          if (!Number.isNaN(loginDate.getTime()) && loginDate > thirtyDaysAgo) {
+            recentLogins++;
+          }
         }
       });
 

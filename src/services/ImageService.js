@@ -20,7 +20,7 @@ class ImageService {
     }
   }
 
-  async saveBase64Image(base64Data, originalName = null) {
+  async saveBase64Image(base64Data, _originalName = null) {
     try {
       await this.ensureImageDirectory();
 
@@ -30,6 +30,12 @@ class ImageService {
       }
 
       logger.info(`Attempting to save image. Data preview: ${base64Data.substring(0, 50)}...`);
+
+      // Validate base64 data URI MIME type (allow only safe raster images; block SVG/HTML)
+      const extension = this.getExtensionFromBase64(base64Data);
+      if (!extension) {
+        throw new Error('Unsupported base64 image MIME type (only JPEG, PNG, GIF, and WebP allowed)');
+      }
 
       // Remove data URL prefix if present (data:image/jpeg;base64,...)
       let base64String = base64Data;
@@ -45,7 +51,6 @@ class ImageService {
       // Generate unique filename
       const timestamp = Date.now();
       const random = crypto.randomBytes(4).toString('hex');
-      const extension = this.getExtensionFromBase64(base64Data) || 'jpg';
       const filename = `product_${timestamp}_${random}.${extension}`;
       
       const filePath = path.join(this.imageDir, filename);
@@ -145,24 +150,24 @@ class ImageService {
   }
 
   getExtensionFromBase64(base64String) {
-    const matches = base64String.match(/^data:image\/([a-z]+);base64,/);
-    if (matches && matches[1]) {
-      const mimeType = matches[1];
-      switch (mimeType) {
-        case 'jpeg':
-        case 'jpg':
-          return 'jpg';
-        case 'png':
-          return 'png';
-        case 'gif':
-          return 'gif';
-        case 'webp':
-          return 'webp';
-        default:
-          return 'jpg';
-      }
+    const matches = String(base64String || '').match(/^data:image\/([a-z0-9.+-]+);base64,/i);
+    if (!matches || !matches[1]) {
+      return null;
     }
-    return 'jpg';
+    const mimeType = matches[1].toLowerCase();
+    switch (mimeType) {
+      case 'jpeg':
+      case 'jpg':
+        return 'jpg';
+      case 'png':
+        return 'png';
+      case 'gif':
+        return 'gif';
+      case 'webp':
+        return 'webp';
+      default:
+        return null;
+    }
   }
 
   isValidImageUrl(url) {

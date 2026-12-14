@@ -42,8 +42,17 @@ app.use(helmet({
     : false
 }));
 
-// Trust proxy unconditionally for accurate client IP resolution behind load balancers/CDNs
-app.set('trust proxy', process.env.TRUST_PROXY || 1);
+// Parse TRUST_PROXY safely so numeric/boolean env strings never crash proxy-addr
+const parseTrustProxy = (raw) => {
+  if (raw === undefined || raw === null || raw === '') return 1;
+  const trimmed = String(raw).trim().toLowerCase();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return String(raw).trim();
+};
+
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
@@ -74,7 +83,9 @@ const corsOptions = {
     }
 
     logger.warn(`CORS blocked origin: ${origin}`);
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    const corsErr = new Error(`Origin ${origin} not allowed by CORS`);
+    corsErr.statusCode = 403;
+    return callback(corsErr);
   },
   credentials: !(CORS_ALLOW_ALL && process.env.NODE_ENV !== 'production'),
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
@@ -180,8 +191,12 @@ app.use('/api/v1/auth/signin', strictPublicLimiter);
 app.use('/api/v1/contact/send', strictPublicLimiter);
 app.use('/api/v1/newsletter/subscribe', strictPublicLimiter);
 app.use('/api/v1/promo-codes/validate', strictPublicLimiter);
-app.use('/api/v1/orders', checkoutLimiter);
-app.use('/api/v1/payment', checkoutLimiter);
+// Apply checkoutLimiter strictly to public order creation & payment initiation (never webhooks or admin reads)
+app.post('/api/v1/orders', checkoutLimiter);
+app.post('/api/v1/payment/generate', checkoutLimiter);
+app.post('/api/v1/payment/payzy/generate', checkoutLimiter);
+app.post('/api/v1/payment/mintpay/generate', checkoutLimiter);
+app.post('/api/v1/payment/onepay/generate', checkoutLimiter);
 
 app.use('/api/v1/products', productRoutes);
 app.use('/api/v1/categories', categoryRoutes);

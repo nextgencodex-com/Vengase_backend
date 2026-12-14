@@ -273,7 +273,7 @@ const deleteSubcategory = async (req, res, next) => {
     }
 
     // Find the subcategory
-    const subcategory = category.subcategories.find(sub => sub.id === subId);
+    const subcategory = (category.subcategories || []).find(sub => sub.id === subId);
     if (!subcategory) {
       return res.status(404).json({
         success: false,
