@@ -3,6 +3,8 @@ const logger = require('../utils/logger');
 const { toTimestampMs } = require('../utils/timestamps');
 
 const FIT_OPTIONS = ['runs_small', 'true_to_size', 'runs_large'];
+const SETTINGS_COLLECTION = 'store_settings';
+const SETTINGS_DOC_ID = 'reviews';
 
 class Review {
   constructor() {
@@ -35,6 +37,47 @@ class Review {
       ratingBreakdown,
       fitBreakdown
     };
+  }
+
+  async getStorefrontSettings() {
+    try {
+      const db = getFirestore();
+      const doc = await db.collection(SETTINGS_COLLECTION).doc(SETTINGS_DOC_ID).get();
+      if (!doc.exists) {
+        return { showOnStorefront: false };
+      }
+      const data = doc.data() || {};
+      return {
+        showOnStorefront: Boolean(data.showOnStorefront),
+        updatedAt: data.updatedAt || null,
+        updatedBy: data.updatedBy || null
+      };
+    } catch (err) {
+      logger.warn(`[Review] Failed to read review settings, defaulting hidden: ${err.message}`);
+      return { showOnStorefront: false };
+    }
+  }
+
+  async updateStorefrontSettings({ showOnStorefront, updatedBy = '' }) {
+    const db = getFirestore();
+    const payload = {
+      showOnStorefront: Boolean(showOnStorefront),
+      updatedBy: String(updatedBy || '').trim().slice(0, 120),
+      updatedAt: new Date()
+    };
+    await db.collection(SETTINGS_COLLECTION).doc(SETTINGS_DOC_ID).set(payload, { merge: true });
+    return payload;
+  }
+
+  async findAll() {
+    const db = getFirestore();
+    const snapshot = await db.collection(this.collection).get();
+    const reviews = [];
+    snapshot.forEach((doc) => {
+      reviews.push({ id: doc.id, ...doc.data() });
+    });
+    reviews.sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+    return reviews;
   }
 
   async findByProductId(productId) {
@@ -104,6 +147,7 @@ class Review {
       productId: String(reviewData.productId).trim(),
       userId: String(reviewData.userId),
       authorName: String(reviewData.authorName || 'Vengase Customer').trim().slice(0, 80),
+      authorEmail: String(reviewData.authorEmail || '').trim().toLowerCase().slice(0, 120),
       rating: Math.max(1, Math.min(5, Math.round(Number(reviewData.rating)))),
       fit: FIT_OPTIONS.includes(reviewData.fit) ? reviewData.fit : 'true_to_size',
       title: String(reviewData.title || '').trim().slice(0, 120),

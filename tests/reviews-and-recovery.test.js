@@ -95,10 +95,13 @@ jest.mock('../src/models/Review', () => {
   return {
     Review: actual.Review,
     FIT_OPTIONS: actual.FIT_OPTIONS,
+    findAll: jest.fn(),
     findByProductId: jest.fn(),
     findByUserAndProduct: jest.fn(),
     findById: jest.fn(),
     hasVerifiedPurchase: jest.fn(),
+    getStorefrontSettings: jest.fn(),
+    updateStorefrontSettings: jest.fn(),
     create: jest.fn(),
     delete: jest.fn()
   };
@@ -120,6 +123,9 @@ describe('Conversion Features: Product Reviews (#7) & Abandoned Cart Recovery (#
     mockResendSend.mockResolvedValue({ data: { id: 'resend-rec-1' }, error: null });
     mockVerifyIdToken.mockResolvedValue({ uid: 'user-1', email: 'buyer@example.com', name: 'Kasun' });
     mockGetUser.mockResolvedValue({ uid: 'user-1', customClaims: {} });
+    Review.getStorefrontSettings.mockResolvedValue({ showOnStorefront: false });
+    Review.updateStorefrontSettings.mockImplementation(async ({ showOnStorefront }) => ({ showOnStorefront }));
+    Review.findAll.mockResolvedValue([]);
   });
 
   test('Review.summarize computes average rating, rating breakdown, and fit distribution', () => {
@@ -135,16 +141,51 @@ describe('Conversion Features: Product Reviews (#7) & Abandoned Cart Recovery (#
     expect(summary.fitBreakdown).toEqual({ runs_small: 0, true_to_size: 2, runs_large: 1 });
   });
 
-  test('GET /api/v1/reviews/product/:id returns public reviews without userId and summary', async () => {
+  test('GET /api/v1/reviews/product/:id returns public reviews without userId/authorEmail and includes showOnStorefront', async () => {
     Review.findByProductId.mockResolvedValue([
-      { id: 'rev-1', productId: '1001', userId: 'secret-uid', authorName: 'Kasun', rating: 5, fit: 'true_to_size', comment: 'Great fit!', verifiedPurchase: true }
+      { id: 'rev-1', productId: '1001', userId: 'secret-uid', authorEmail: 'kasun@gmail.com', authorName: 'Kasun', rating: 5, fit: 'true_to_size', comment: 'Great fit!', verifiedPurchase: true }
     ]);
 
     const res = await request(app).get('/api/v1/reviews/product/1001');
     expect(res.status).toBe(200);
+    expect(res.body.showOnStorefront).toBe(false);
     expect(res.body.summary.averageRating).toBe(5);
     expect(res.body.reviews[0].authorName).toBe('Kasun');
     expect(res.body.reviews[0].userId).toBeUndefined();
+    expect(res.body.reviews[0].authorEmail).toBeUndefined();
+  });
+
+  test('Admin review list and storefront visibility toggle enforce RBAC', async () => {
+    const nonAdminList = await request(app)
+      .get('/api/v1/reviews/admin/all')
+      .set('Authorization', 'Bearer user-token');
+    expect(nonAdminList.status).toBe(403);
+
+    const nonAdminToggle = await request(app)
+      .patch('/api/v1/reviews/admin/settings')
+      .set('Authorization', 'Bearer user-token')
+      .send({ showOnStorefront: true });
+    expect(nonAdminToggle.status).toBe(403);
+
+    mockGetUser.mockResolvedValue({ uid: 'admin-1', customClaims: { admin: true } });
+    mockVerifyIdToken.mockResolvedValue({ uid: 'admin-1', email: 'admin@vengase.com' });
+    Review.findAll.mockResolvedValueOnce([
+      { id: 'rev-1', productId: '1001', authorName: 'Kasun', authorEmail: 'kasun@gmail.com', rating: 5, fit: 'true_to_size', comment: 'Solid cotton!' }
+    ]);
+
+    const adminList = await request(app)
+      .get('/api/v1/reviews/admin/all')
+      .set('Authorization', 'Bearer admin-token');
+    expect(adminList.status).toBe(200);
+    expect(adminList.body.settings.showOnStorefront).toBe(false);
+    expect(adminList.body.reviews[0].authorEmail).toBe('kasun@gmail.com');
+
+    const toggleRes = await request(app)
+      .patch('/api/v1/reviews/admin/settings')
+      .set('Authorization', 'Bearer admin-token')
+      .send({ showOnStorefront: true });
+    expect(toggleRes.status).toBe(200);
+    expect(toggleRes.body.settings.showOnStorefront).toBe(true);
   });
 
   test('POST /api/v1/reviews/product/:id requires auth, tags verified buyers, and blocks duplicates', async () => {
