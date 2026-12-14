@@ -25,6 +25,76 @@ const reviewCampaignSchema = Joi.object({
   promoCode: Joi.string().trim().max(40).allow('').optional()
 });
 
+const reviewSettingsSchema = Joi.object({
+  showOnStorefront: Joi.boolean().required()
+});
+
+const toPublicReview = (rev) => {
+  if (!rev) return rev;
+  const { userId: _uid, authorEmail: _email, ...publicFields } = rev;
+  return publicFields;
+};
+
+// Public: lightweight check whether product reviews are enabled on the storefront
+router.get('/settings', async (_req, res, next) => {
+  try {
+    const settings = await Review.getStorefrontSettings();
+    return res.status(200).json({
+      success: true,
+      showOnStorefront: Boolean(settings.showOnStorefront)
+    });
+  } catch (error) {
+    logger.error('[Reviews] Failed to load review settings:', error);
+    return next(error);
+  }
+});
+
+// Admin: list all reviews across all products (with reviewer email/details) + visibility toggle state
+router.get('/admin/all', authenticateToken, requireAdmin, async (_req, res, next) => {
+  try {
+    const [reviews, settings] = await Promise.all([
+      Review.findAll(),
+      Review.getStorefrontSettings()
+    ]);
+    const summary = Review.Review.summarize(reviews);
+    return res.status(200).json({
+      success: true,
+      settings,
+      summary,
+      reviews
+    });
+  } catch (error) {
+    logger.error('[Reviews] Failed to load admin review list:', error);
+    return next(error);
+  }
+});
+
+// Admin: toggle whether Customer Reviews & Fit appear publicly on product pages
+router.patch('/admin/settings', authenticateToken, requireAdmin, validate(reviewSettingsSchema), async (req, res, next) => {
+  try {
+    const updated = await Review.updateStorefrontSettings({
+      showOnStorefront: req.body.showOnStorefront,
+      updatedBy: req.user?.email || req.user?.uid || 'admin'
+    });
+
+    auditLog('REVIEW_SETTINGS_UPDATED', {
+      actor: req.user,
+      ip: req.ip,
+      target: 'store_settings/reviews',
+      outcome: 'success',
+      meta: { showOnStorefront: updated.showOnStorefront }
+    });
+
+    return res.status(200).json({
+      success: true,
+      settings: updated
+    });
+  } catch (error) {
+    logger.error('[Reviews] Failed to update review settings:', error);
+    return next(error);
+  }
+});
+
 // Admin: preview (dryRun: true) or send (dryRun: false) review request emails to real past buyers
 router.post('/request-campaign', authenticateToken, requireAdmin, validate(reviewCampaignSchema), async (req, res, next) => {
   try {
@@ -61,17 +131,21 @@ router.post('/request-campaign', authenticateToken, requireAdmin, validate(revie
   }
 });
 
-// Public: list reviews + summary for a product
+// Public: list reviews + summary + storefront visibility flag for a product
 router.get('/product/:productId', async (req, res, next) => {
   try {
     const { productId } = req.params;
-    const reviews = await Review.findByProductId(productId);
+    const [reviews, settings] = await Promise.all([
+      Review.findByProductId(productId),
+      Review.getStorefrontSettings()
+    ]);
     const summary = Review.Review.summarize(reviews);
 
     return res.status(200).json({
       success: true,
+      showOnStorefront: Boolean(settings.showOnStorefront),
       summary,
-      reviews: reviews.map(({ userId: _uid, ...publicFields }) => publicFields)
+      reviews: reviews.map(toPublicReview)
     });
   } catch (error) {
     logger.error('[Reviews] Failed to load product reviews:', error);
@@ -100,6 +174,7 @@ router.post('/product/:productId', authenticateToken, validate(createReviewSchem
       productId,
       userId,
       authorName: req.body.authorName || fallbackName,
+      authorEmail: userEmail,
       rating: req.body.rating,
       fit: req.body.fit,
       title: req.body.title,
@@ -110,11 +185,10 @@ router.post('/product/:productId', authenticateToken, validate(createReviewSchem
 
     const allReviews = await Review.findByProductId(productId);
     const summary = Review.Review.summarize(allReviews);
-    const { userId: _uid, ...publicReview } = created;
 
     return res.status(201).json({
       success: true,
-      review: publicReview,
+      review: toPublicReview(created),
       summary
     });
   } catch (error) {

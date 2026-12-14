@@ -1,6 +1,4 @@
 # Environment files
-.env
-.env.*
 !.env.example
 
 # Dependency directories
@@ -115,10 +113,9 @@ tmp/
 temp/
 
 # Environment & secrets
-.env
-.env.*
 !.env.example
 *serviceAccount*.json
 *firebase-adminsdk*.json
 *.pem
 *.key
+config.bat
