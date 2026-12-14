@@ -1,7 +1,18 @@
 const emailjs = require('@emailjs/nodejs');
 const logger = require('./logger');
 const Order = require('../models/Order');
-const { getResendApiKey, escapeHtml, sendResendEmail } = require('./mailer');
+const { getResendApiKey, sendResendEmail } = require('./mailer');
+const {
+  formatCurrency,
+  formatDisplayCurrency,
+  cleanVariantValue,
+  pickItemImage,
+  resolveAbsoluteImageUrl,
+  formatPaymentMethodLabel,
+  formatOrderDate,
+  buildCustomerOrderTemplate,
+  buildAdminOrderTemplate
+} = require('./emailTemplates');
 
 const getEmailConfig = () => {
   const websiteLink = process.env.WEBSITE_LINK || 'https://vengase.com';
@@ -22,132 +33,12 @@ const getEmailConfig = () => {
   };
 };
 
-const resolveAbsoluteImageUrl = (rawUrl, config = getEmailConfig()) => {
-  const cleaned = String(rawUrl || '').trim();
-  if (!cleaned) return config.defaultLogoUrl;
-  if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const base = cleaned.startsWith('/uploads/') ? config.apiPublicUrl : config.websiteLink.replace(/\/$/, '');
-  return `${base}${cleaned.startsWith('/') ? '' : '/'}${cleaned}`;
-};
-
-const formatCurrency = (value) => {
-  const amount = Number(value || 0);
-  return Number.isFinite(amount) ? amount.toFixed(2) : '0.00';
-};
-
 const getItemsSubtotal = (items = []) => {
   return items.reduce((sum, item) => {
     const price = Number(item?.price || 0);
     const qty = Number(item?.quantity || item?.units || 1);
     return sum + (Number.isFinite(price) ? price : 0) * (Number.isFinite(qty) ? qty : 1);
   }, 0);
-};
-
-const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee, discountAmount = 0, promoCode = null, total }, config = getEmailConfig()) => {
-  const rows = (items || []).map((item) => {
-    const imageUrl = resolveAbsoluteImageUrl(item.img || item.imagePath || item.image, config);
-    return `
-      <table style="width: 100%; border-collapse: collapse">
-        <tr style="vertical-align: top">
-          <td style="padding: 24px 8px 0 4px; display: inline-block; width: max-content">
-            <img style="height: 64px" height="64px" src="${escapeHtml(imageUrl)}" alt="item" />
-          </td>
-          <td style="padding: 24px 8px 0 8px; width: 100%">
-            <div>${escapeHtml(item.name || 'Item')}</div>
-            <div style="font-size: 14px; color: #888; padding-top: 4px">QTY: ${escapeHtml(item.quantity || item.units || 1)}</div>
-          </td>
-          <td style="padding: 24px 4px 0 0; white-space: nowrap">
-            <strong>LKR ${formatCurrency(item.price)}</strong>
-          </td>
-        </tr>
-      </table>
-    `;
-  }).join('');
-
-  return `
-<div
-  style="
-    font-family: system-ui, sans-serif, Arial;
-    font-size: 14px;
-    color: #333;
-    padding: 14px 8px;
-    background-color: #f5f5f5;
-  "
->
-  <div style="max-width: 600px; margin: auto; background-color: #fff">
-    <div style="border-top: 6px solid #458500; padding: 16px">
-      <a
-        style="text-decoration: none; outline: none; margin-right: 8px; vertical-align: middle"
-        href="${escapeHtml(config.websiteLink)}"
-        target="_blank"
-      >
-        <img
-          style="height: 32px; vertical-align: middle"
-          height="32px"
-          src="${escapeHtml(config.logoUrl)}"
-          alt="logo"
-        />
-      </a>
-      <span
-        style="
-          font-size: 16px;
-          vertical-align: middle;
-          border-left: 1px solid #333;
-          padding-left: 8px;
-        "
-      >
-        <strong>Thank You for Your Order</strong>
-      </span>
-    </div>
-    <div style="padding: 0 16px">
-      <p>We'll send you tracking information when the order ships.</p>
-      <div
-        style="
-          text-align: left;
-          font-size: 14px;
-          padding-bottom: 4px;
-          border-bottom: 2px solid #333;
-        "
-      >
-        <strong>Order # ${escapeHtml(orderId)}</strong>
-      </div>
-      ${rows}
-      <div style="padding: 24px 0">
-        <div style="border-top: 2px solid #333"></div>
-      </div>
-      <table style="border-collapse: collapse; width: 100%; text-align: right">
-        ${Number(discountAmount) > 0 ? `
-        <tr>
-          <td style="width: 60%"></td>
-          <td>Discount${promoCode ? ` (${escapeHtml(promoCode)})` : ''}</td>
-          <td style="padding: 8px; white-space: nowrap; color: #16a34a">- LKR ${formatCurrency(discountAmount)}</td>
-        </tr>
-        ` : ''}
-        <tr>
-          <td style="width: 60%"></td>
-          <td>Delivery Fee</td>
-          <td style="padding: 8px; white-space: nowrap">LKR ${formatCurrency(deliveryFee)}</td>
-        </tr>
-        <tr>
-          <td style="width: 60%"></td>
-          <td style="border-top: 2px solid #333">
-            <strong style="white-space: nowrap">Order Total</strong>
-          </td>
-          <td style="padding: 16px 8px; border-top: 2px solid #333; white-space: nowrap">
-            <strong>LKR ${formatCurrency(total)}</strong>
-          </td>
-        </tr>
-      </table>
-    </div>
-  </div>
-  <div style="max-width: 600px; margin: auto">
-    <p style="color: #999">
-      The email was sent to ${escapeHtml(customerEmail)}<br />
-      You received this email because you placed the order
-    </p>
-  </div>
-</div>
-`;
 };
 
 const assertResendSuccess = (response, label, recipient) => {
@@ -223,7 +114,6 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
                          (orderData.paymentMeta?.x_first_name ? `${orderData.paymentMeta.x_first_name} ${orderData.paymentMeta.x_last_name || ''}`.trim() : '') ||
                          'Customer';
     const totalNumeric = Number(orderData.totalAmount || 0);
-    const totalAmount = Number.isFinite(totalNumeric) ? `LKR ${totalNumeric.toFixed(2)}` : 'N/A';
     const itemsSubtotal = getItemsSubtotal(orderData.items || []);
     const discountAmount = Number(orderData.discountAmount || 0);
     const rawDeliveryFee = orderData.deliveryFee ?? orderData.shippingAmount;
@@ -233,67 +123,55 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       ? Math.max(0, totalNumeric - Math.max(0, itemsSubtotal - (Number.isFinite(discountAmount) ? discountAmount : 0)))
       : 0;
     const deliveryFee = Number.isFinite(explicitDeliveryFee) ? explicitDeliveryFee : inferredDeliveryFee;
-    
-    const itemsListHtml = orderData.items && orderData.items.length > 0
-      ? `
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-          <thead>
-            <tr style="border-bottom: 1px solid #ddd; text-align: left;">
-              <th style="padding: 8px;">Item</th>
-              <th style="padding: 8px;">Qty</th>
-              <th style="padding: 8px;">Price</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${orderData.items.map(item => `
-              <tr style="border-bottom: 1px solid #ddd;">
-                <td style="padding: 8px;">${escapeHtml(item.name || 'Item')}</td>
-                <td style="padding: 8px;">${escapeHtml(item.quantity || 1)}</td>
-                <td style="padding: 8px;">${item.price ? `LKR ${parseFloat(item.price).toFixed(2)}` : 'N/A'}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      `
-      : '<p>Items specific details are not available or it is a generic checkout.</p>';
 
     const phone = orderData.phone || orderData.paymentMeta?.x_phone || 'Not provided';
-    
+
     // shippingAddress is an object { address, city, postalCode, country }
     let address = 'Not provided';
     if (orderData.shippingAddress && typeof orderData.shippingAddress === 'object') {
-       const addrObj = orderData.shippingAddress;
-       address = `${addrObj.address || ''}, ${addrObj.city || ''}, ${addrObj.postalCode || ''}, ${addrObj.country || ''}`.replace(/,\s*,/g, ',').replace(/(^,\s*)|(\s*,\s*$)/g, '');
+      const addrObj = orderData.shippingAddress;
+      address = `${addrObj.address || ''}, ${addrObj.city || ''}, ${addrObj.postalCode || ''}, ${addrObj.country || ''}`.replace(/,\s*,/g, ',').replace(/(^,\s*)|(\s*,\s*$)/g, '');
     } else if (orderData.shippingAddress) {
-       address = orderData.shippingAddress;
+      address = orderData.shippingAddress;
     } else if (orderData.paymentMeta?.x_address) {
-       address = orderData.paymentMeta.x_address;
+      address = orderData.paymentMeta.x_address;
     }
 
-    const orderSummaryHtml = `
-      <div style="background-color: #f9f9f9; padding: 15px; border-radius: 5px; margin: 20px 0;">
-        <h3 style="margin-top: 0; border-bottom: 1px solid #ccc; padding-bottom: 5px;">Order Summary</h3>
-        ${itemsListHtml}
-        <p><strong>Items Subtotal:</strong> LKR ${formatCurrency(itemsSubtotal)}</p>
-        ${discountAmount > 0 ? `<p><strong>Discount${orderData.promoCode ? ` (${escapeHtml(orderData.promoCode)})` : ''}:</strong> - LKR ${formatCurrency(discountAmount)}</p>` : ''}
-        <p><strong>Delivery Fee:</strong> LKR ${formatCurrency(deliveryFee)}</p>
-        <p><strong>Total Amount:</strong> ${escapeHtml(totalAmount)}</p>
-        <p><strong>Payment Method:</strong> ${escapeHtml(orderData.paymentMethod ? orderData.paymentMethod.toUpperCase() : 'N/A')}</p>
-        
-        <h3 style="margin-top: 20px; border-bottom: 1px solid #ccc; padding-bottom: 5px;">Shipping Details</h3>
-        <p style="margin: 5px 0;"><strong>Name:</strong> ${escapeHtml(customerName)}</p>
-        <p style="margin: 5px 0;"><strong>Email:</strong> ${escapeHtml(customerEmail || 'Not provided')}</p>
-        <p style="margin: 5px 0;"><strong>Phone:</strong> ${escapeHtml(phone)}</p>
-        <p style="margin: 5px 0;"><strong>Address:</strong> ${escapeHtml(address)}</p>
-      </div>
-    `;
+    const paymentMethodLabel = formatPaymentMethodLabel(orderData.paymentMethod);
+    const formattedOrderDate = formatOrderDate(orderData.createdAt || new Date());
+    const customerFirstName = String(customerName || 'Customer').trim().split(/\s+/)[0] || 'Customer';
+    const itemCount = (orderData.items || []).reduce((acc, item) => acc + Math.max(1, Number(item?.quantity || item?.units || 1) || 1), 0);
 
-    // Build Email Subject and HTML for Customer
-    const customerSubject = `Order Confirmation - #${orderId}`;
+    // Build Email Subject and HTML for Customer & Admin
+    const customerSubject = `Order Confirmed - #${orderId} | Vengase`;
     const customerHtml = buildCustomerOrderTemplate({
       orderId,
+      customerName,
       customerEmail: customerEmail || 'Not provided',
+      phone,
+      shippingAddress: address,
+      paymentMethod: orderData.paymentMethod,
+      orderDate: orderData.createdAt,
       items: orderData.items,
+      subtotal: itemsSubtotal,
+      deliveryFee,
+      discountAmount,
+      promoCode: orderData.promoCode || null,
+      total: orderData.totalAmount || 0
+    }, config);
+
+    const adminHtml = buildAdminOrderTemplate({
+      orderId,
+      customerName,
+      customerEmail: customerEmail || 'Not provided',
+      phone,
+      shippingAddress: address,
+      notes: orderData.notes || '',
+      paymentMethod: orderData.paymentMethod,
+      paymentStatus: orderData.paymentStatus,
+      orderDate: orderData.createdAt,
+      items: orderData.items,
+      subtotal: itemsSubtotal,
       deliveryFee,
       discountAmount,
       promoCode: orderData.promoCode || null,
@@ -305,22 +183,47 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       email: customerEmail,
       customer_email: customerEmail,
       customer_name: customerName,
+      customer_first_name: customerFirstName,
+      phone,
+      shipping_address: address,
+      payment_method: paymentMethodLabel,
+      order_date: formattedOrderDate,
+      item_count: itemCount,
       website_link: config.websiteLink,
       logo_url: config.logoUrl,
       order_id: orderId,
-      orders: (orderData.items || []).map((item) => ({
-        image_url: resolveAbsoluteImageUrl(item.img || item.imagePath || item.image, config),
-        name: item.name || 'Item',
-        units: item.quantity || 1,
-        price: formatCurrency(item.price)
-      })),
+      orders: (orderData.items || []).map((item) => {
+        const qty = Math.max(1, Number(item.quantity || item.units || 1) || 1);
+        const unitPrice = Number(item.price || 0);
+        const size = cleanVariantValue(item.size);
+        const color = cleanVariantValue(item.color || item.selectedColor);
+        const variantParts = [];
+        if (size) variantParts.push(`Size: ${size}`);
+        if (color) variantParts.push(color);
+        return {
+          image_url: resolveAbsoluteImageUrl(pickItemImage(item), config),
+          name: item.name || 'Item',
+          size,
+          color,
+          variant_label: variantParts.join(' · '),
+          units: qty,
+          price: formatCurrency(unitPrice),
+          display_price: formatDisplayCurrency(unitPrice),
+          line_total: formatDisplayCurrency(Number.isFinite(unitPrice) ? unitPrice * qty : 0)
+        };
+      }),
       cost: {
+        subtotal: formatDisplayCurrency(itemsSubtotal),
         shipping: formatCurrency(deliveryFee),
+        display_shipping: deliveryFee <= 0 ? 'FREE' : `LKR ${formatDisplayCurrency(deliveryFee)}`,
         delivery_fee: formatCurrency(deliveryFee),
         discount: formatCurrency(discountAmount),
+        display_discount: formatDisplayCurrency(discountAmount),
+        has_discount: discountAmount > 0,
         promo_code: orderData.promoCode || '',
         tax: '',
-        total: formatCurrency(orderData.totalAmount || 0)
+        total: formatCurrency(orderData.totalAmount || 0),
+        display_total: formatDisplayCurrency(orderData.totalAmount || 0)
       },
       message: customerHtml
     };
@@ -392,14 +295,7 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
         const adminRes = await sendResendWithFallback({
           to: config.adminEmail,
           subject: `New Order Received - #${orderId}`,
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;">
-              <h2 style="color: #000;">New Order Received: #${orderId}</h2>
-              <p>A new order has been placed on the store.</p>
-              ${orderSummaryHtml}
-              <p style="margin-top: 30px;">Please check the admin dashboard for more details and to fulfill this order.</p>
-            </div>
-          `
+          html: adminHtml
         }, config);
         const adminMessageId = assertResendSuccess(adminRes, 'Admin email send failed', config.adminEmail);
         console.log(`[EmailService] Resend API Response (Admin):`, adminRes);

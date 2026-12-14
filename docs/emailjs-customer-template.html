@@ -1,0 +1,170 @@
+<!--
+  VENGASE — Modern Customer Order Confirmation Template for EmailJS
+  How to apply in EmailJS Dashboard:
+  1. Open https://dashboard.emailjs.com -> Email Templates -> template_jkkzy5m
+  2. Set Subject to: Order Confirmed - #{{order_id}} | Vengase
+  3. Keep To Email as: {{email}}
+  4. Click "Edit Content" -> click the Source Code button (<>) -> paste EVERYTHING below -> Save.
+-->
+<div style="margin:0;padding:0;background-color:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181B;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#F4F4F5;border-collapse:collapse;">
+    <tr>
+      <td align="center" style="padding:28px 12px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border:1px solid #E4E4E7;border-radius:16px;overflow:hidden;border-collapse:separate;">
+
+          <!-- Brand Header -->
+          <tr>
+            <td align="center" style="padding:22px 28px;background-color:#FFFFFF;border-bottom:1px solid #F4F4F5;">
+              <a href="{{website_link}}" target="_blank" style="text-decoration:none;display:inline-block;">
+                <img src="{{logo_url}}" alt="VENGASE" height="28" style="display:block;height:28px;width:auto;border:0;" />
+              </a>
+            </td>
+          </tr>
+
+          <!-- Dark Streetwear Hero -->
+          <tr>
+            <td style="padding:32px 28px 28px 28px;background-color:#09090B;color:#FFFFFF;">
+              <div style="display:inline-block;padding:5px 12px;background-color:#052E16;border:1px solid #166534;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:1.2px;color:#4ADE80;text-transform:uppercase;">
+                &#10003; Order Confirmed
+              </div>
+              <h1 style="margin:16px 0 8px 0;font-size:24px;line-height:1.25;font-weight:800;color:#FFFFFF;letter-spacing:-0.3px;">
+                Thank you for your order, {{customer_first_name}}!
+              </h1>
+              <p style="margin:0 0 22px 0;font-size:14px;line-height:1.6;color:#A1A1AA;">
+                We've received your order and our team is preparing it with care. We'll send you tracking updates as soon as your package ships.
+              </p>
+
+              <!-- Order Meta Bar -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;background-color:#18181B;border:1px solid #27272A;border-radius:12px;">
+                <tr>
+                  <td style="padding:14px 16px;width:36%;border-right:1px solid #27272A;" valign="top">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:1px;color:#71717A;text-transform:uppercase;">Order No</div>
+                    <div style="margin-top:4px;font-size:13px;font-weight:700;color:#FFFFFF;word-break:break-all;">#{{order_id}}</div>
+                  </td>
+                  <td style="padding:14px 16px;width:32%;border-right:1px solid #27272A;" valign="top">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:1px;color:#71717A;text-transform:uppercase;">Payment</div>
+                    <div style="margin-top:4px;font-size:13px;font-weight:700;color:#FFFFFF;">{{payment_method}}</div>
+                  </td>
+                  <td style="padding:14px 16px;width:32%;" valign="top">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:1px;color:#71717A;text-transform:uppercase;">Placed On</div>
+                    <div style="margin-top:4px;font-size:12px;font-weight:600;color:#E4E4E7;">{{order_date}}</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Order Items -->
+          <tr>
+            <td style="padding:28px 28px 12px 28px;background-color:#FFFFFF;">
+              <div style="font-size:11px;font-weight:800;letter-spacing:1.4px;color:#71717A;text-transform:uppercase;margin-bottom:8px;">
+                Items Ordered ({{item_count}})
+              </div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+                {{#orders}}
+                <tr>
+                  <td style="padding:16px 0;border-bottom:1px solid #F4F4F5;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+                      <tr>
+                        <td width="80" valign="top" style="width:80px;padding-right:14px;">
+                          <img src="{{image_url}}" alt="{{name}}" width="76" height="92" style="display:block;width:76px;height:92px;object-fit:cover;border-radius:10px;border:1px solid #E4E4E7;background-color:#F4F4F5;" />
+                        </td>
+                        <td valign="top" style="padding-right:10px;">
+                          <div style="font-size:15px;font-weight:700;color:#09090B;line-height:1.35;">{{name}}</div>
+                          {{#variant_label}}
+                          <div style="margin-top:5px;">
+                            <span style="display:inline-block;padding:3px 8px;background-color:#F4F4F5;border:1px solid #E4E4E7;border-radius:6px;font-size:11px;font-weight:600;color:#27272A;">{{variant_label}}</span>
+                          </div>
+                          {{/variant_label}}
+                          <div style="margin-top:6px;font-size:12px;color:#71717A;line-height:1.4;">Qty {{units}} &times; LKR {{display_price}}</div>
+                        </td>
+                        <td align="right" valign="top" style="white-space:nowrap;">
+                          <div style="font-size:15px;font-weight:700;color:#09090B;">LKR {{line_total}}</div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                {{/orders}}
+              </table>
+            </td>
+          </tr>
+
+          <!-- Totals Breakdown -->
+          <tr>
+            <td style="padding:8px 28px 24px 28px;background-color:#FFFFFF;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;background-color:#FAFAFA;border:1px solid #E4E4E7;border-radius:12px;">
+                <tr>
+                  <td style="padding:18px 20px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+                      <tr>
+                        <td style="padding:5px 0;font-size:13px;color:#52525B;">Subtotal</td>
+                        <td align="right" style="padding:5px 0;font-size:13px;font-weight:600;color:#18181B;white-space:nowrap;">LKR {{cost.subtotal}}</td>
+                      </tr>
+                      {{#cost.has_discount}}
+                      <tr>
+                        <td style="padding:5px 0;font-size:13px;color:#16A34A;font-weight:600;">Discount ({{cost.promo_code}})</td>
+                        <td align="right" style="padding:5px 0;font-size:13px;font-weight:700;color:#16A34A;white-space:nowrap;">- LKR {{cost.display_discount}}</td>
+                      </tr>
+                      {{/cost.has_discount}}
+                      <tr>
+                        <td style="padding:5px 0 12px 0;font-size:13px;color:#52525B;">Delivery Fee</td>
+                        <td align="right" style="padding:5px 0 12px 0;font-size:13px;font-weight:600;color:#18181B;white-space:nowrap;">{{cost.display_shipping}}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding-top:14px;border-top:1px solid #E4E4E7;font-size:15px;font-weight:800;color:#09090B;letter-spacing:0.2px;">TOTAL</td>
+                        <td align="right" style="padding-top:14px;border-top:1px solid #E4E4E7;font-size:18px;font-weight:800;color:#09090B;white-space:nowrap;">LKR {{cost.display_total}}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Shipping Details -->
+          <tr>
+            <td style="padding:0 28px 24px 28px;background-color:#FFFFFF;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;border:1px solid #E4E4E7;border-radius:12px;">
+                <tr>
+                  <td style="padding:16px 20px;">
+                    <div style="font-size:11px;font-weight:800;letter-spacing:1.4px;color:#71717A;text-transform:uppercase;margin-bottom:10px;">Shipping Details</div>
+                    <div style="font-size:14px;font-weight:700;color:#09090B;margin-bottom:4px;">{{customer_name}}</div>
+                    <div style="font-size:13px;line-height:1.55;color:#52525B;">{{shipping_address}}</div>
+                    <div style="font-size:13px;line-height:1.55;color:#52525B;margin-top:4px;">Phone: {{phone}}</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- CTA -->
+          <tr>
+            <td align="center" style="padding:4px 28px 32px 28px;background-color:#FFFFFF;">
+              <a href="{{website_link}}" target="_blank" style="display:inline-block;padding:14px 32px;background-color:#09090B;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;border-radius:999px;">
+                Explore New Arrivals &rarr;
+              </a>
+            </td>
+          </tr>
+
+          <!-- Brand Footer -->
+          <tr>
+            <td align="center" style="padding:24px 28px;background-color:#09090B;color:#A1A1AA;">
+              <p style="margin:0 0 8px 0;font-size:12px;line-height:1.6;color:#D4D4D8;">
+                Need help with your order? Simply reply to this email or contact us at
+                <a href="mailto:wevengase@gmail.com" style="color:#FFFFFF;font-weight:600;text-decoration:underline;">wevengase@gmail.com</a>
+              </p>
+              <p style="margin:0 0 12px 0;font-size:11px;color:#71717A;">
+                Sent to {{email}} because you placed an order at Vengase.
+              </p>
+              <div style="font-size:11px;font-weight:700;letter-spacing:1.5px;color:#52525B;text-transform:uppercase;">
+                &copy; VENGASE &middot; SRI LANKA
+              </div>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</div>

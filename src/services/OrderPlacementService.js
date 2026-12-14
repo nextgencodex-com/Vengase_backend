@@ -73,7 +73,12 @@ class OrderPlacementService {
         quantity,
         size: item.size || '',
         color: item.color || '',
-        img: catalogProduct.img || item.img || '',
+        img: catalogProduct.img ||
+          catalogProduct.imagePath ||
+          catalogProduct.image ||
+          (Array.isArray(catalogProduct.images) ? catalogProduct.images[0] : '') ||
+          (item.img && String(item.img).trim().toLowerCase() !== 'n/a' ? item.img : '') ||
+          '',
         _stockSnapshot: stockMap
       });
     }

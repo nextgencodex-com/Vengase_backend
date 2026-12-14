@@ -2,15 +2,43 @@ require('dotenv').config();
 
 const { Resend } = require('resend');
 const emailjs = require('@emailjs/nodejs');
+const {
+  buildAdminOrderTemplate,
+  formatCurrency,
+  formatDisplayCurrency,
+  formatOrderDate
+} = require('../src/utils/emailTemplates');
 
-const CUSTOMER_TARGET = 'himsaradecosta@gmail.com';
-const ADMIN_TARGET = 'wevengase@gmail.com';
+const CUSTOMER_TARGET = process.env.TEST_CUSTOMER_EMAIL || 'himsaradecosta@gmail.com';
+const ADMIN_TARGET = process.env.ADMIN_EMAIL || 'wevengase@gmail.com';
 
 const mask = (v) => {
   if (!v) return 'not-set';
   if (v.length < 8) return 'set';
   return `${v.slice(0, 4)}...${v.slice(-4)}`;
 };
+
+const WEBSITE_LINK = (process.env.WEBSITE_LINK || 'https://vengase.com').replace(/\/$/, '');
+const LOGO_URL = process.env.EMAIL_LOGO_URL || `${WEBSITE_LINK}/images/logo.png`;
+const SAMPLE_ORDER_ID = `TEST-${Date.now()}`;
+const SAMPLE_ITEMS = [
+  {
+    name: 'Midnight Bomber Jacket',
+    size: 'L',
+    color: 'Black',
+    quantity: 1,
+    price: 7500,
+    img: '/images/FeaturedProducts/prod4.png'
+  },
+  {
+    name: 'Essential Structured Cap',
+    size: 'One Size',
+    color: 'Black',
+    quantity: 2,
+    price: 2200,
+    img: '/images/FeaturedProducts/prod7.png'
+  }
+];
 
 async function testEmailJsCustomer() {
   const serviceId = process.env.EMAILJS_SERVICE_ID;
@@ -37,7 +65,40 @@ async function testEmailJsCustomer() {
       to_email: CUSTOMER_TARGET,
       email: CUSTOMER_TARGET,
       customer_email: CUSTOMER_TARGET,
-      order_id: `TEST-${Date.now()}`,
+      customer_name: 'Himsara De Costa',
+      customer_first_name: 'Himsara',
+      phone: '+94 77 123 4567',
+      shipping_address: '12 Galle Road, Colombo 03, 00300, Sri Lanka',
+      payment_method: 'OnePay',
+      order_date: formatOrderDate(new Date()),
+      item_count: 3,
+      website_link: WEBSITE_LINK,
+      logo_url: LOGO_URL,
+      order_id: SAMPLE_ORDER_ID,
+      orders: SAMPLE_ITEMS.map((item) => ({
+        image_url: `${WEBSITE_LINK}${item.img}`,
+        name: item.name,
+        size: item.size,
+        color: item.color,
+        variant_label: `Size: ${item.size} · ${item.color}`,
+        units: item.quantity,
+        price: formatCurrency(item.price),
+        display_price: formatDisplayCurrency(item.price),
+        line_total: formatDisplayCurrency(item.price * item.quantity)
+      })),
+      cost: {
+        subtotal: formatDisplayCurrency(11900),
+        shipping: formatCurrency(399),
+        display_shipping: `LKR ${formatDisplayCurrency(399)}`,
+        delivery_fee: formatCurrency(399),
+        discount: formatCurrency(500),
+        display_discount: formatDisplayCurrency(500),
+        has_discount: true,
+        promo_code: 'VENGASE500',
+        tax: '',
+        total: formatCurrency(11799),
+        display_total: formatDisplayCurrency(11799)
+      },
       message: `EmailJS customer test at ${new Date().toISOString()}`
     };
 
@@ -82,11 +143,29 @@ async function testResendAdmin() {
 
   try {
     const resend = new Resend(apiKey);
+    const adminHtml = buildAdminOrderTemplate({
+      orderId: SAMPLE_ORDER_ID,
+      customerName: 'Himsara De Costa',
+      customerEmail: CUSTOMER_TARGET,
+      phone: '+94 77 123 4567',
+      shippingAddress: '12 Galle Road, Colombo 03, 00300, Sri Lanka',
+      notes: 'Sample test order to preview the modern Admin template',
+      paymentMethod: 'onepay',
+      paymentStatus: 'paid',
+      orderDate: new Date(),
+      items: SAMPLE_ITEMS,
+      subtotal: 11900,
+      discountAmount: 500,
+      promoCode: 'VENGASE500',
+      deliveryFee: 399,
+      total: 11799
+    }, { websiteLink: WEBSITE_LINK, logoUrl: LOGO_URL });
+
     let response = await resend.emails.send({
       from,
       to: ADMIN_TARGET,
-      subject: `Admin Resend Test ${new Date().toISOString()}`,
-      html: `<div style="font-family:Arial,sans-serif"><h2>Admin Test</h2><p>This is a Resend admin test.</p><p>${new Date().toISOString()}</p></div>`
+      subject: `New Order Received - #${SAMPLE_ORDER_ID}`,
+      html: adminHtml
     });
 
     if (response?.error && String(response.error.message || '').toLowerCase().includes('domain is not verified')) {
@@ -94,8 +173,8 @@ async function testResendAdmin() {
       response = await resend.emails.send({
         from: fallbackFrom,
         to: ADMIN_TARGET,
-        subject: `Admin Resend Test (fallback sender) ${new Date().toISOString()}`,
-        html: `<div style="font-family:Arial,sans-serif"><h2>Admin Test</h2><p>Fallback sender used: ${fallbackFrom}</p><p>${new Date().toISOString()}</p></div>`
+        subject: `New Order Received - #${SAMPLE_ORDER_ID}`,
+        html: adminHtml
       });
     }
 
