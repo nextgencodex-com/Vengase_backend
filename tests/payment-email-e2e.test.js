@@ -203,23 +203,22 @@ describe('End-to-End Payment Gateways (OnePay, Payzy, Mintpay) -> Paid Status ->
     expect(updatedOrder.adminConfirmationEmailSent).toBe(true);
     expect(updatedOrder.confirmationEmailSent).toBe(true);
 
-    // 4. Customer emailed via EmailJS (with promo discount in cost) & Admin emailed via Resend
-    expect(mockEmailJsSend).toHaveBeenCalledTimes(1);
-    expect(mockEmailJsSend.mock.calls[0][2]).toMatchObject({
-      to_email: 'buyer@example.com',
-      order_id: 'ORD-ONEPAY-1',
-      cost: expect.objectContaining({
-        shipping: '399.00',
-        discount: '500.00',
-        promo_code: 'SAVE500',
-        total: '3554.00'
-      })
-    });
-    expect(mockResendSend).toHaveBeenCalledTimes(1);
+    // 4. Customer & Admin both emailed via Resend primary (modern HTML with promo discount & product photo + replyTo)
+    expect(mockEmailJsSend).not.toHaveBeenCalled();
+    expect(mockResendSend).toHaveBeenCalledTimes(2);
     expect(mockResendSend.mock.calls[0][0]).toMatchObject({
+      to: 'buyer@example.com',
+      replyTo: 'wevengase@gmail.com',
+      subject: 'Order Confirmed - #ORD-ONEPAY-1 | Vengase'
+    });
+    expect(mockResendSend.mock.calls[0][0].html).toContain('SAVE500');
+    expect(mockResendSend.mock.calls[0][0].html).toContain('https://api.vengase.com/uploads/polo.jpg');
+    expect(mockResendSend.mock.calls[1][0]).toMatchObject({
       to: 'wevengase@gmail.com',
+      replyTo: 'buyer@example.com',
       subject: 'New Order Received - #ORD-ONEPAY-1'
     });
+    expect(mockResendSend.mock.calls[1][0].html).toContain('https://api.vengase.com/uploads/polo.jpg');
   });
 
   test('Payzy full flow: checkout redirect -> HMAC-verified return -> Firestore paid+confirmed -> Customer & Admin emails (with Resend fallback if EmailJS fails)', async () => {
@@ -281,8 +280,11 @@ describe('End-to-End Payment Gateways (OnePay, Payzy, Mintpay) -> Paid Status ->
     ].join(',');
     const validSignature = crypto.createHmac('sha256', 'PAYZY_SECRET').update(message).digest('base64');
 
-    // Simulate EmailJS failure -> customer email MUST automatically fall back to Resend!
-    mockEmailJsSend.mockRejectedValueOnce(new Error('EmailJS quota exceeded'));
+    // Simulate Resend failure for customer -> customer email MUST automatically fall back to EmailJS!
+    mockResendSend.mockImplementationOnce(async () => ({
+      data: null,
+      error: { message: 'Resend temporary failure' }
+    }));
 
     const verifyRes = makeRes();
     await paymentController.verifyPayzyPayment(
@@ -298,12 +300,20 @@ describe('End-to-End Payment Gateways (OnePay, Payzy, Mintpay) -> Paid Status ->
     expect(updatedOrder.customerConfirmationEmailSent).toBe(true);
     expect(updatedOrder.adminConfirmationEmailSent).toBe(true);
     expect(updatedOrder.confirmationEmailSent).toBe(true);
-    // Resend called twice: customer fallback + admin primary
+    // EmailJS automatically picked up customer fallback with enriched cost params; Resend sent admin primary
+    expect(mockEmailJsSend).toHaveBeenCalledTimes(1);
+    expect(mockEmailJsSend.mock.calls[0][2]).toMatchObject({
+      to_email: 'payzy.buyer@example.com',
+      order_id: 'ORD-PAYZY-1',
+      cost: expect.objectContaining({
+        shipping: '399.00',
+        discount: '0.00',
+        promo_code: '',
+        total: '6399.00'
+      })
+    });
     expect(mockResendSend).toHaveBeenCalledTimes(2);
-    expect(mockResendSend.mock.calls.map((c) => c[0].to)).toEqual([
-      'payzy.buyer@example.com',
-      'wevengase@gmail.com'
-    ]);
+    expect(mockResendSend.mock.calls[1][0].to).toBe('wevengase@gmail.com');
   });
 
   test('Mintpay full flow with multi-attempt retry (P-01): paying earlier attempt PUR-1 settles order as paid & emails both customer and admin', async () => {
@@ -367,8 +377,11 @@ describe('End-to-End Payment Gateways (OnePay, Payzy, Mintpay) -> Paid Status ->
     expect(updatedOrder.paymentStatus).toBe('paid');
     expect(updatedOrder.orderStatus).toBe('confirmed');
     expect(updatedOrder.confirmationEmailSent).toBe(true);
-    expect(mockEmailJsSend).toHaveBeenCalledTimes(1);
-    expect(mockResendSend).toHaveBeenCalledTimes(1);
+    expect(mockResendSend).toHaveBeenCalledTimes(2);
+    expect(mockResendSend.mock.calls.map((c) => c[0].to)).toEqual([
+      'mint.buyer@example.com',
+      'wevengase@gmail.com'
+    ]);
   });
 
   test('Payzy propagates emails_pending when both EmailJS and Resend fail (P-04)', async () => {
@@ -477,7 +490,10 @@ describe('End-to-End Payment Gateways (OnePay, Payzy, Mintpay) -> Paid Status ->
     expect(verifyRes.json).toHaveBeenCalledWith({ success: true, payment_status: 'paid' });
     expect(mockOrdersStore.get('ORD-ONEPAY-RETRY').paymentStatus).toBe('paid');
     expect(mockOrdersStore.get('ORD-ONEPAY-RETRY').orderStatus).toBe('confirmed');
-    expect(mockEmailJsSend).toHaveBeenCalledTimes(1);
-    expect(mockResendSend).toHaveBeenCalledTimes(1);
+    expect(mockResendSend).toHaveBeenCalledTimes(2);
+    expect(mockResendSend.mock.calls.map((c) => c[0].to)).toEqual([
+      'retry@example.com',
+      'wevengase@gmail.com'
+    ]);
   });
 });

@@ -29,7 +29,8 @@ const getEmailConfig = () => {
     emailjsServiceId: process.env.EMAILJS_SERVICE_ID,
     emailjsTemplateId: process.env.EMAILJS_TEMPLATE_ID,
     emailjsPublicKey: process.env.EMAILJS_PUBLIC_KEY,
-    emailjsPrivateKey: process.env.EMAILJS_PRIVATE_KEY
+    emailjsPrivateKey: process.env.EMAILJS_PRIVATE_KEY,
+    customerEmailProvider: String(process.env.CUSTOMER_EMAIL_PROVIDER || 'resend').trim().toLowerCase()
   };
 };
 
@@ -55,18 +56,23 @@ const assertResendSuccess = (response, label, recipient) => {
   return response.data.id;
 };
 
-const sendResendWithFallback = async ({ to, subject, html }, config = getEmailConfig()) => {
+const sendResendWithFallback = async ({ to, subject, html, replyTo }, config = getEmailConfig()) => {
+  const payload = { to, subject, html };
+  if (replyTo) {
+    payload.replyTo = replyTo;
+  }
   const { result } = await sendResendEmail(
-    { to, subject, html },
+    payload,
     { from: config.fromEmail, fallbackFrom: config.resendFallbackFrom, fallbackOnAnyError: false }
   );
   return result;
 };
 
 /**
- * Sends order confirmation email:
- * - Customer via EmailJS
- * - Admin via Resend
+ * Sends order confirmation emails:
+ * - Customer: Resend primary (modern HTML from orders@vengase.com, replyTo admin) -> EmailJS automatic fallback
+ *   (Set CUSTOMER_EMAIL_PROVIDER=emailjs in .env to flip Customer back to EmailJS primary anytime.)
+ * - Admin: Resend primary (modern HTML with product photos) -> EmailJS automatic fallback
  * @param {String} orderId - Order ID
  */
 const sendOrderConfirmationEmails = async (orderId, options = {}) => {
@@ -236,50 +242,68 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
     );
 
     let customerEmailSent = !options?.force && orderData.customerConfirmationEmailSent === true;
+    const validCustomerEmail = Boolean(customerEmail && customerEmail !== 'customer@example.com');
 
-    // 1. Try sending to Customer via EmailJS first
-    if (!customerEmailSent && customerEmail && customerEmail !== 'customer@example.com') {
+    const trySendCustomerViaResend = async (roleLabel) => {
+      if (!resendApiKey) return false;
       try {
-        if (hasEmailJsConfig) {
-          console.log(`[EmailService] Sending customer email via EmailJS: ${customerEmail}`);
-          const emailJsResponse = await emailjs.send(
-            config.emailjsServiceId,
-            config.emailjsTemplateId,
-            emailjsTemplateParams,
-            {
-              publicKey: config.emailjsPublicKey,
-              privateKey: config.emailjsPrivateKey
-            }
-          );
-          customerEmailSent = true;
-          logger.info(`Order email sent to customer via EmailJS: ${customerEmail}`);
-          logger.info(`EmailJS response: ${emailJsResponse?.status} ${emailJsResponse?.text || ''}`);
-        } else {
-          logger.warn(`EmailJS not fully configured, will attempt Resend fallback for customer.`);
-        }
+        console.log(`[EmailService] Sending customer email via Resend (${roleLabel}): ${customerEmail}`);
+        const custRes = await sendResendWithFallback({
+          to: customerEmail,
+          replyTo: config.adminEmail,
+          subject: customerSubject,
+          html: customerHtml
+        }, config);
+        const custMsgId = assertResendSuccess(custRes, `Customer email via Resend (${roleLabel}) failed`, customerEmail);
+        logger.info(`Order email sent to customer via Resend (${roleLabel}): ${customerEmail} (id: ${custMsgId})`);
+        return true;
+      } catch (resendErr) {
+        console.error(`[EmailService] Customer email via Resend (${roleLabel}) failed:`, resendErr);
+        logger.error(`Customer email via Resend (${roleLabel}) failed: ${resendErr?.message || resendErr}`);
+        return false;
+      }
+    };
+
+    const trySendCustomerViaEmailJs = async (roleLabel) => {
+      if (!hasEmailJsConfig) {
+        logger.warn(`EmailJS not fully configured for customer (${roleLabel}).`);
+        return false;
+      }
+      try {
+        console.log(`[EmailService] Sending customer email via EmailJS (${roleLabel}): ${customerEmail}`);
+        const emailJsResponse = await emailjs.send(
+          config.emailjsServiceId,
+          config.emailjsTemplateId,
+          emailjsTemplateParams,
+          {
+            publicKey: config.emailjsPublicKey,
+            privateKey: config.emailjsPrivateKey
+          }
+        );
+        logger.info(`Order email sent to customer via EmailJS (${roleLabel}): ${customerEmail}`);
+        logger.info(`EmailJS response: ${emailJsResponse?.status} ${emailJsResponse?.text || ''}`);
+        return true;
       } catch (err) {
-        console.error(`[EmailService] Error sending email to customer via EmailJS:`, err);
-        logger.error(`Error sending customer email via EmailJS: ${err?.message || err}`);
+        console.error(`[EmailService] Error sending email to customer via EmailJS (${roleLabel}):`, err);
+        logger.error(`Error sending customer email via EmailJS (${roleLabel}): ${err?.message || err}`);
         if (err?.stack) {
           logger.error(err.stack);
         }
+        return false;
       }
+    };
 
-      // Customer fallback via Resend
-      if (!customerEmailSent && resendApiKey) {
-        try {
-          console.log(`[EmailService] Attempting customer email fallback via Resend: ${customerEmail}`);
-          const custRes = await sendResendWithFallback({
-            to: customerEmail,
-            subject: customerSubject,
-            html: customerHtml
-          }, config);
-          const custMsgId = assertResendSuccess(custRes, 'Customer email fallback via Resend failed', customerEmail);
-          customerEmailSent = true;
-          logger.info(`Order email sent to customer via Resend fallback: ${customerEmail} (id: ${custMsgId})`);
-        } catch (resendErr) {
-          console.error(`[EmailService] Customer email fallback via Resend also failed:`, resendErr);
-          logger.error(`Customer email fallback via Resend failed: ${resendErr?.message || resendErr}`);
+    // 1. Send to Customer (Resend primary by default, automatic EmailJS fallback; overrideable via CUSTOMER_EMAIL_PROVIDER=emailjs)
+    if (!customerEmailSent && validCustomerEmail) {
+      if (config.customerEmailProvider === 'emailjs') {
+        customerEmailSent = await trySendCustomerViaEmailJs('primary');
+        if (!customerEmailSent) {
+          customerEmailSent = await trySendCustomerViaResend('fallback');
+        }
+      } else {
+        customerEmailSent = await trySendCustomerViaResend('primary');
+        if (!customerEmailSent) {
+          customerEmailSent = await trySendCustomerViaEmailJs('fallback');
         }
       }
     } else if (!customerEmailSent) {
@@ -294,6 +318,7 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
         console.log(`[EmailService] Sending email to admin via Resend: ${config.adminEmail}`);
         const adminRes = await sendResendWithFallback({
           to: config.adminEmail,
+          replyTo: validCustomerEmail ? customerEmail : undefined,
           subject: `New Order Received - #${orderId}`,
           html: adminHtml
         }, config);
