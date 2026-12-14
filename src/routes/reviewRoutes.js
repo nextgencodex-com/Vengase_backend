@@ -2,9 +2,11 @@ const express = require('express');
 const Joi = require('joi');
 const router = express.Router();
 const Review = require('../models/Review');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const adminDirectory = require('../services/AdminDirectory');
+const { runReviewRequestCampaign } = require('../services/reviewRequestService');
+const { auditLog } = require('../utils/auditLogger');
 const logger = require('../utils/logger');
 
 const createReviewSchema = Joi.object({
@@ -14,6 +16,49 @@ const createReviewSchema = Joi.object({
   comment: Joi.string().trim().min(5).max(1000).required(),
   sizePurchased: Joi.string().trim().max(20).allow('').optional(),
   authorName: Joi.string().trim().max(80).allow('').optional()
+});
+
+const reviewCampaignSchema = Joi.object({
+  dryRun: Joi.boolean().default(true),
+  limit: Joi.number().integer().min(1).max(200).default(50),
+  includeConfirmedPaid: Joi.boolean().default(true),
+  promoCode: Joi.string().trim().max(40).allow('').optional()
+});
+
+// Admin: preview (dryRun: true) or send (dryRun: false) review request emails to real past buyers
+router.post('/request-campaign', authenticateToken, requireAdmin, validate(reviewCampaignSchema), async (req, res, next) => {
+  try {
+    const { dryRun, limit, includeConfirmedPaid, promoCode } = req.body;
+    const summary = await runReviewRequestCampaign({
+      dryRun,
+      limit,
+      includeConfirmedPaid,
+      promoCode
+    });
+
+    if (!dryRun) {
+      auditLog('REVIEW_REQUEST_CAMPAIGN_SENT', {
+        actor: req.user,
+        ip: req.ip,
+        target: 'orders',
+        outcome: 'success',
+        meta: {
+          eligibleCount: summary.eligibleCount,
+          sent: summary.sent,
+          failed: summary.failed,
+          includeConfirmedPaid
+        }
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      ...summary
+    });
+  } catch (error) {
+    logger.error('[Reviews] Review request campaign failed:', error);
+    return next(error);
+  }
 });
 
 // Public: list reviews + summary for a product

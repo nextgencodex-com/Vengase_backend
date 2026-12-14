@@ -19,6 +19,7 @@ if (require.main === module) {
     logger.info(`🔗 Health check: http://localhost:${PORT}/health`);
     require('./src/services/mintpayReconciler').startMintpayReconciler();
     require('./src/services/abandonedCartService').startAbandonedCartScheduler();
+    require('./src/services/reviewRequestService').startReviewRequestScheduler();
   });
 }
 

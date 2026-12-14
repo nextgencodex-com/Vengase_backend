@@ -8,6 +8,7 @@ const request = require('supertest');
 
 const mockResendSend = jest.fn();
 const mockVerifyIdToken = jest.fn();
+const mockGetUser = jest.fn();
 const mockAbandonedStore = new Map();
 const mockOrdersStore = new Map();
 
@@ -21,7 +22,7 @@ jest.mock('../config/firebase', () => ({
   initializeFirebase: jest.fn(),
   getAuth: () => ({
     verifyIdToken: (...args) => mockVerifyIdToken(...args),
-    getUser: jest.fn()
+    getUser: (...args) => mockGetUser(...args)
   }),
   getFirestore: () => ({
     collection: (name) => {
@@ -56,22 +57,27 @@ jest.mock('../config/firebase', () => ({
         };
       }
       if (name === 'orders') {
+        const toSnapshotDoc = (id, data) => ({
+          id,
+          ref: {
+            update: async (patch) => mockOrdersStore.set(id, { ...mockOrdersStore.get(id), ...patch })
+          },
+          data: () => ({ ...data })
+        });
         return {
+          get: async () => {
+            const docs = Array.from(mockOrdersStore.entries()).map(([id, data]) => toSnapshotDoc(id, data));
+            return { docs, forEach: (cb) => docs.forEach(cb) };
+          },
           where: (field, _op, value) => ({
             get: async () => {
               const docs = [];
               for (const [id, data] of mockOrdersStore.entries()) {
                 if (data[field] === value) {
-                  docs.push({
-                    id,
-                    ref: {
-                      update: async (patch) => mockOrdersStore.set(id, { ...mockOrdersStore.get(id), ...patch })
-                    },
-                    data: () => ({ ...data })
-                  });
+                  docs.push(toSnapshotDoc(id, data));
                 }
               }
-              return { docs };
+              return { docs, forEach: (cb) => docs.forEach(cb) };
             }
           })
         };
@@ -101,7 +107,8 @@ jest.mock('../src/models/Review', () => {
 const Review = require('../src/models/Review');
 const { createApp } = require('../src/app');
 const { processAbandonedCarts, saveCartCheckpoint } = require('../src/services/abandonedCartService');
-const { buildAbandonedCartTemplate } = require('../src/utils/emailTemplates');
+const { runReviewRequestCampaign } = require('../src/services/reviewRequestService');
+const { buildAbandonedCartTemplate, buildReviewRequestTemplate } = require('../src/utils/emailTemplates');
 
 describe('Conversion Features: Product Reviews (#7) & Abandoned Cart Recovery (#10)', () => {
   const app = createApp();
@@ -112,6 +119,7 @@ describe('Conversion Features: Product Reviews (#7) & Abandoned Cart Recovery (#
     mockOrdersStore.clear();
     mockResendSend.mockResolvedValue({ data: { id: 'resend-rec-1' }, error: null });
     mockVerifyIdToken.mockResolvedValue({ uid: 'user-1', email: 'buyer@example.com', name: 'Kasun' });
+    mockGetUser.mockResolvedValue({ uid: 'user-1', customClaims: {} });
   });
 
   test('Review.summarize computes average rating, rating breakdown, and fit distribution', () => {
@@ -256,5 +264,99 @@ describe('Conversion Features: Product Reviews (#7) & Abandoned Cart Recovery (#
     expect(html).not.toContain('<script>');
     expect(html).toContain('Complete Your Order');
     expect(html).toContain('https://vengase.com/checkout');
+  });
+
+  test('buildReviewRequestTemplate renders direct product #reviews-heading links, promo code, and escapes XSS', () => {
+    const html = buildReviewRequestTemplate({
+      customerName: '<b>Amila</b>',
+      customerEmail: 'amila@gmail.com',
+      orderId: 'ORD-777',
+      promoCode: 'THANKYOU10',
+      items: [{ productId: '1001', name: 'Signature Polo', size: 'L', img: '/uploads/polo.jpg' }]
+    });
+    expect(html).not.toContain('<b>Amila</b>');
+    expect(html).toContain('https://vengase.com/product/1001#reviews-heading');
+    expect(html).toContain('THANKYOU10');
+    expect(html).toContain('Verified Buyer');
+  });
+
+  test('runReviewRequestCampaign previews in dryRun, skips cancelled/gift-card orders, deduplicates emails, and marks orders sent', async () => {
+    const now = Date.now();
+    mockOrdersStore.set('ORD-1', {
+      orderId: 'ORD-1',
+      userName: 'Kasun Perera',
+      userEmail: 'kasun@gmail.com',
+      orderStatus: 'delivered',
+      paymentStatus: 'paid',
+      createdAt: new Date(now - 5 * 24 * 60 * 60 * 1000),
+      items: [{ productId: '101', name: 'Heaven Tee', size: 'L', img: '/uploads/tee.jpg' }]
+    });
+    mockOrdersStore.set('ORD-1-OLDER', {
+      orderId: 'ORD-1-OLDER',
+      userName: 'Kasun Perera',
+      userEmail: 'kasun@gmail.com',
+      orderStatus: 'delivered',
+      paymentStatus: 'paid',
+      createdAt: new Date(now - 20 * 24 * 60 * 60 * 1000),
+      items: [{ productId: '102', name: 'Older Polo', size: 'M' }]
+    });
+    mockOrdersStore.set('ORD-CANCELLED', {
+      orderId: 'ORD-CANCELLED',
+      userName: 'Cancelled User',
+      userEmail: 'cancelled@gmail.com',
+      orderStatus: 'cancelled',
+      paymentStatus: 'failed',
+      createdAt: new Date(now - 2 * 24 * 60 * 60 * 1000),
+      items: [{ productId: '103', name: 'Hoodie' }]
+    });
+    mockOrdersStore.set('ORD-GIFT', {
+      orderId: 'ORD-GIFT',
+      userName: 'Gift Buyer',
+      userEmail: 'gift@gmail.com',
+      orderStatus: 'delivered',
+      paymentStatus: 'paid',
+      createdAt: new Date(now - 2 * 24 * 60 * 60 * 1000),
+      items: [{ productId: '999', name: 'Vengase Gift Card', category: 'gift-cards', isGiftCard: true }]
+    });
+
+    // Dry run -> finds only Kasun (deduplicated to newest ORD-1), sends 0 emails
+    const preview = await runReviewRequestCampaign({ dryRun: true, now, paceMs: 0 });
+    expect(preview.dryRun).toBe(true);
+    expect(preview.eligibleCount).toBe(1);
+    expect(preview.recipients[0].orderId).toBe('ORD-1');
+    expect(mockResendSend).not.toHaveBeenCalled();
+
+    // Live send -> sends 1 email and marks ORD-1 as reviewRequestSent
+    const sentRes = await runReviewRequestCampaign({ dryRun: false, promoCode: 'THANK10', now, paceMs: 0 });
+    expect(sentRes.sent).toBe(1);
+    expect(mockResendSend).toHaveBeenCalledTimes(1);
+    expect(mockResendSend.mock.calls[0][0].to).toBe('kasun@gmail.com');
+    expect(mockResendSend.mock.calls[0][0].html).toContain('THANK10');
+    expect(mockOrdersStore.get('ORD-1').reviewRequestSent).toBe(true);
+
+    // Second run within 14 days -> skips Kasun completely (even for ORD-1-OLDER!)
+    const secondRun = await runReviewRequestCampaign({ dryRun: false, now: now + 60000, paceMs: 0 });
+    expect(secondRun.eligibleCount).toBe(0);
+    expect(secondRun.sent).toBe(0);
+    expect(mockResendSend).toHaveBeenCalledTimes(1);
+  });
+
+  test('POST /api/v1/reviews/request-campaign enforces admin RBAC and returns dry-run summary for admins', async () => {
+    const nonAdmin = await request(app)
+      .post('/api/v1/reviews/request-campaign')
+      .set('Authorization', 'Bearer user-token')
+      .send({ dryRun: true });
+    expect(nonAdmin.status).toBe(403);
+
+    mockGetUser.mockResolvedValueOnce({ uid: 'admin-1', customClaims: { admin: true } });
+    mockVerifyIdToken.mockResolvedValueOnce({ uid: 'admin-1', email: 'admin@vengase.com' });
+
+    const adminRes = await request(app)
+      .post('/api/v1/reviews/request-campaign')
+      .set('Authorization', 'Bearer admin-token')
+      .send({ dryRun: true, limit: 25 });
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.dryRun).toBe(true);
+    expect(adminRes.body.eligibleCount).toBe(0);
   });
 });

@@ -230,10 +230,15 @@ class Order {
   async updateOrderStatus(orderId, status) {
     try {
       const orderRef = await this._resolveRef(orderId);
-      await orderRef.update({
+      const now = new Date();
+      const updatePayload = {
         orderStatus: status,
-        updatedAt: new Date()
-      });
+        updatedAt: now
+      };
+      if (String(status || '').trim().toLowerCase() === 'delivered') {
+        updatePayload.deliveredAt = now;
+      }
+      await orderRef.update(updatePayload);
 
       logger.info(`Order ${orderId} status updated to: ${status}`);
       const updatedDoc = await orderRef.get();

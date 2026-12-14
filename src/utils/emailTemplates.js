@@ -690,6 +690,149 @@ const buildAbandonedCartTemplate = ({
 </html>`;
 };
 
+const buildReviewRequestTemplate = ({
+  customerName = 'there',
+  customerEmail = '',
+  orderId = '',
+  items = [],
+  promoCode = ''
+}, config = {}) => {
+  const websiteLink = String(config.websiteLink || process.env.WEBSITE_LINK || 'https://vengase.com').replace(/\/$/, '');
+  const logoUrl = config.logoUrl || `${websiteLink}/images/logo.png`;
+  const firstName = String(customerName || 'there').trim().split(/\s+/)[0] || 'there';
+  const year = new Date().getFullYear();
+  const safePromo = String(promoCode || '').trim().toUpperCase().slice(0, 40);
+
+  const reviewableItems = (Array.isArray(items) ? items : []).filter((item) => item && (item.productId || item.id));
+  const primaryProductId = reviewableItems[0] ? encodeURIComponent(String(reviewableItems[0].productId || reviewableItems[0].id)) : '';
+  const primaryReviewUrl = primaryProductId
+    ? `${websiteLink}/product/${primaryProductId}#reviews-heading`
+    : `${websiteLink}/men`;
+
+  const itemsHtml = reviewableItems.map((item) => {
+    const pid = encodeURIComponent(String(item.productId || item.id));
+    const itemReviewUrl = `${websiteLink}/product/${pid}#reviews-heading`;
+    const imgUrl = resolveAbsoluteImageUrl(pickItemImage(item), config);
+    const name = escapeHtml(item.name || 'Vengase Piece');
+    const variantMeta = [cleanVariantValue(item.size) ? `Size: ${escapeHtml(cleanVariantValue(item.size))}` : '', cleanVariantValue(item.color || item.selectedColor) ? escapeHtml(cleanVariantValue(item.color || item.selectedColor)) : '']
+      .filter(Boolean)
+      .join(' &middot; ');
+
+    return `
+      <tr>
+        <td style="padding:14px 0;border-bottom:1px solid #F4F4F5;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+            <tr>
+              <td width="68" valign="middle" style="padding-right:14px;">
+                <a href="${escapeHtml(itemReviewUrl)}" target="_blank" style="text-decoration:none;display:block;">
+                  <img src="${escapeHtml(imgUrl)}" alt="${name}" width="64" height="76" style="display:block;width:64px;height:76px;object-fit:cover;border-radius:10px;border:1px solid #E4E4E7;background-color:#F4F4F5;" />
+                </a>
+              </td>
+              <td valign="middle" style="padding-right:10px;">
+                <div style="font-size:14px;font-weight:700;color:#09090B;line-height:1.35;">${name}</div>
+                ${variantMeta ? `<div style="margin-top:4px;font-size:12px;color:#71717A;">${variantMeta}</div>` : ''}
+                <div style="margin-top:6px;font-size:13px;letter-spacing:2px;color:#09090B;">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
+              </td>
+              <td align="right" valign="middle" style="white-space:nowrap;">
+                <a href="${escapeHtml(itemReviewUrl)}" target="_blank" style="display:inline-block;padding:9px 16px;background-color:#09090B;color:#FFFFFF;text-decoration:none;font-size:11px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;border-radius:999px;">
+                  Rate &rarr;
+                </a>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How Did Your Vengase Order Fit? | VENGASE</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;color:#18181B;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    Tell us how your Vengase pieces fit — takes 30 seconds and helps other streetwear fans pick their size.
+  </div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#F4F4F5;border-collapse:collapse;">
+    <tr>
+      <td align="center" style="padding:28px 12px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border:1px solid #E4E4E7;border-radius:16px;overflow:hidden;border-collapse:separate;">
+          <tr>
+            <td align="center" style="padding:22px 28px;background-color:#FFFFFF;border-bottom:1px solid #F4F4F5;">
+              <a href="${escapeHtml(websiteLink)}" target="_blank" style="text-decoration:none;display:inline-block;">
+                <img src="${escapeHtml(logoUrl)}" alt="VENGASE" height="28" style="display:block;height:28px;width:auto;border:0;" />
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 28px 28px 28px;background-color:#09090B;color:#FFFFFF;">
+              <div style="display:inline-block;padding:5px 12px;background-color:#27272A;border:1px solid #3F3F46;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:1.2px;color:#F4F4F5;text-transform:uppercase;">
+                Verified Buyer Feedback${orderId ? ` &middot; #${escapeHtml(orderId)}` : ''}
+              </div>
+              <h1 style="margin:16px 0 8px 0;font-size:24px;line-height:1.25;font-weight:800;color:#FFFFFF;letter-spacing:-0.3px;">
+                How did your Vengase pieces fit, ${escapeHtml(firstName)}?
+              </h1>
+              <p style="margin:0;font-size:14px;line-height:1.6;color:#A1A1AA;">
+                Thank you for rocking VENGASE. Leave a quick star rating and let other shoppers know how the fabric and fit felt — it takes less than 30 seconds.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px 28px 10px 28px;background-color:#FFFFFF;">
+              <div style="font-size:11px;font-weight:800;letter-spacing:1.4px;color:#71717A;text-transform:uppercase;margin-bottom:6px;">
+                Your Pieces
+              </div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+                ${itemsHtml}
+              </table>
+            </td>
+          </tr>
+          ${safePromo ? `
+          <tr>
+            <td style="padding:12px 28px 8px 28px;background-color:#FFFFFF;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;background-color:#FAFAFA;border:1px dashed #A1A1AA;border-radius:12px;">
+                <tr>
+                  <td align="center" style="padding:14px 18px;">
+                    <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#71717A;text-transform:uppercase;">Thank-You Gift For Your Next Drop</div>
+                    <div style="margin-top:4px;font-size:18px;font-weight:900;letter-spacing:2px;color:#09090B;">${escapeHtml(safePromo)}</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          ` : ''}
+          <tr>
+            <td align="center" style="padding:18px 28px 30px 28px;background-color:#FFFFFF;">
+              <a href="${escapeHtml(primaryReviewUrl)}" target="_blank" style="display:inline-block;padding:15px 34px;background-color:#09090B;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;border-radius:999px;">
+                Write Your Review &rarr;
+              </a>
+              <p style="margin:14px 0 0 0;font-size:12px;color:#71717A;">
+                Sign in with this email on Vengase to automatically receive your <strong style="color:#18181B;">Verified Buyer</strong> badge.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:22px 28px;background-color:#09090B;color:#A1A1AA;">
+              <p style="margin:0 0 8px 0;font-size:12px;color:#D4D4D8;">
+                Need an exchange or sizing help? Reply to this email or reach us at
+                <a href="mailto:wevengase@gmail.com" style="color:#FFFFFF;font-weight:600;text-decoration:underline;">wevengase@gmail.com</a>
+              </p>
+              ${customerEmail ? `<p style="margin:0 0 10px 0;font-size:11px;color:#71717A;">Sent to ${escapeHtml(customerEmail)}.</p>` : ''}
+              <div style="font-size:11px;font-weight:700;letter-spacing:1.5px;color:#52525B;text-transform:uppercase;">
+                &copy; ${year} VENGASE &middot; SRI LANKA
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+};
+
 module.exports = {
   formatCurrency,
   formatDisplayCurrency,
@@ -700,5 +843,6 @@ module.exports = {
   formatOrderDate,
   buildCustomerOrderTemplate,
   buildAdminOrderTemplate,
-  buildAbandonedCartTemplate
+  buildAbandonedCartTemplate,
+  buildReviewRequestTemplate
 };
