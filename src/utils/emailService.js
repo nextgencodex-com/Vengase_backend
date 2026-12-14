@@ -3,25 +3,32 @@ const logger = require('./logger');
 const Order = require('../models/Order');
 const { getResendApiKey, escapeHtml, sendResendEmail } = require('./mailer');
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'wevengase@gmail.com';
-const FROM_EMAIL = process.env.FROM_EMAIL || 'Vengase <orders@vengase.com>';
-const RESEND_FALLBACK_FROM = process.env.RESEND_FALLBACK_FROM || 'onboarding@resend.dev';
-const WEBSITE_LINK = process.env.WEBSITE_LINK || 'https://vengase.com';
-const API_PUBLIC_URL = (process.env.API_PUBLIC_URL || 'https://api.vengase.com').replace(/\/$/, '');
-const DEFAULT_LOGO_URL = `${WEBSITE_LINK.replace(/\/$/, '')}/images/logo.png`;
-const LOGO_URL = process.env.EMAIL_LOGO_URL || DEFAULT_LOGO_URL;
+const getEmailConfig = () => {
+  const websiteLink = process.env.WEBSITE_LINK || 'https://vengase.com';
+  const apiPublicUrl = (process.env.API_PUBLIC_URL || 'https://api.vengase.com').replace(/\/$/, '');
+  const defaultLogoUrl = `${websiteLink.replace(/\/$/, '')}/images/logo.png`;
+  return {
+    adminEmail: process.env.ADMIN_EMAIL || 'wevengase@gmail.com',
+    fromEmail: process.env.FROM_EMAIL || 'Vengase <orders@vengase.com>',
+    resendFallbackFrom: process.env.RESEND_FALLBACK_FROM || 'onboarding@resend.dev',
+    websiteLink,
+    apiPublicUrl,
+    defaultLogoUrl,
+    logoUrl: process.env.EMAIL_LOGO_URL || defaultLogoUrl,
+    emailjsServiceId: process.env.EMAILJS_SERVICE_ID,
+    emailjsTemplateId: process.env.EMAILJS_TEMPLATE_ID,
+    emailjsPublicKey: process.env.EMAILJS_PUBLIC_KEY,
+    emailjsPrivateKey: process.env.EMAILJS_PRIVATE_KEY
+  };
+};
 
-const resolveAbsoluteImageUrl = (rawUrl) => {
+const resolveAbsoluteImageUrl = (rawUrl, config = getEmailConfig()) => {
   const cleaned = String(rawUrl || '').trim();
-  if (!cleaned) return DEFAULT_LOGO_URL;
+  if (!cleaned) return config.defaultLogoUrl;
   if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const base = cleaned.startsWith('/uploads/') ? API_PUBLIC_URL : WEBSITE_LINK.replace(/\/$/, '');
+  const base = cleaned.startsWith('/uploads/') ? config.apiPublicUrl : config.websiteLink.replace(/\/$/, '');
   return `${base}${cleaned.startsWith('/') ? '' : '/'}${cleaned}`;
 };
-const EMAILJS_SERVICE_ID = process.env.EMAILJS_SERVICE_ID;
-const EMAILJS_TEMPLATE_ID = process.env.EMAILJS_TEMPLATE_ID;
-const EMAILJS_PUBLIC_KEY = process.env.EMAILJS_PUBLIC_KEY;
-const EMAILJS_PRIVATE_KEY = process.env.EMAILJS_PRIVATE_KEY;
 
 const formatCurrency = (value) => {
   const amount = Number(value || 0);
@@ -36,9 +43,9 @@ const getItemsSubtotal = (items = []) => {
   }, 0);
 };
 
-const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee, discountAmount = 0, promoCode = null, total }) => {
+const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee, discountAmount = 0, promoCode = null, total }, config = getEmailConfig()) => {
   const rows = (items || []).map((item) => {
-    const imageUrl = resolveAbsoluteImageUrl(item.img || item.imagePath || item.image);
+    const imageUrl = resolveAbsoluteImageUrl(item.img || item.imagePath || item.image, config);
     return `
       <table style="width: 100%; border-collapse: collapse">
         <tr style="vertical-align: top">
@@ -71,13 +78,13 @@ const buildCustomerOrderTemplate = ({ orderId, customerEmail, items, deliveryFee
     <div style="border-top: 6px solid #458500; padding: 16px">
       <a
         style="text-decoration: none; outline: none; margin-right: 8px; vertical-align: middle"
-        href="${escapeHtml(WEBSITE_LINK)}"
+        href="${escapeHtml(config.websiteLink)}"
         target="_blank"
       >
         <img
           style="height: 32px; vertical-align: middle"
           height="32px"
-          src="${escapeHtml(LOGO_URL)}"
+          src="${escapeHtml(config.logoUrl)}"
           alt="logo"
         />
       </a>
@@ -157,10 +164,10 @@ const assertResendSuccess = (response, label, recipient) => {
   return response.data.id;
 };
 
-const sendResendWithFallback = async ({ to, subject, html }) => {
+const sendResendWithFallback = async ({ to, subject, html }, config = getEmailConfig()) => {
   const { result } = await sendResendEmail(
     { to, subject, html },
-    { from: FROM_EMAIL, fallbackFrom: RESEND_FALLBACK_FROM, fallbackOnAnyError: false }
+    { from: config.fromEmail, fallbackFrom: config.resendFallbackFrom, fallbackOnAnyError: false }
   );
   return result;
 };
@@ -173,15 +180,16 @@ const sendResendWithFallback = async ({ to, subject, html }) => {
  */
 const sendOrderConfirmationEmails = async (orderId, options = {}) => {
   try {
+    const config = getEmailConfig();
     const resendApiKey = getResendApiKey();
-    if (!resendApiKey && !EMAILJS_SERVICE_ID) {
+    if (!resendApiKey && !config.emailjsServiceId) {
       logger.error('Neither Resend nor EmailJS are fully configured. Email sending skipped.');
       return { success: false };
     }
 
     console.log(`[EmailService] Attempting to send confirmation for order: ${orderId}`);
-    if (/localhost|127\.0\.0\.1/i.test(LOGO_URL)) {
-      logger.warn(`EMAIL_LOGO_URL is set to a local URL (${LOGO_URL}). External inboxes cannot load localhost images.`);
+    if (/localhost|127\.0\.0\.1/i.test(config.logoUrl)) {
+      logger.warn(`EMAIL_LOGO_URL is set to a local URL (${config.logoUrl}). External inboxes cannot load localhost images.`);
     }
     const orderData = await Order.findById(orderId);
 
@@ -290,18 +298,18 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       discountAmount,
       promoCode: orderData.promoCode || null,
       total: orderData.totalAmount || 0
-    });
+    }, config);
 
     const emailjsTemplateParams = {
       to_email: customerEmail,
       email: customerEmail,
       customer_email: customerEmail,
       customer_name: customerName,
-      website_link: WEBSITE_LINK,
-      logo_url: LOGO_URL,
+      website_link: config.websiteLink,
+      logo_url: config.logoUrl,
       order_id: orderId,
       orders: (orderData.items || []).map((item) => ({
-        image_url: resolveAbsoluteImageUrl(item.img || item.imagePath || item.image),
+        image_url: resolveAbsoluteImageUrl(item.img || item.imagePath || item.image, config),
         name: item.name || 'Item',
         units: item.quantity || 1,
         price: formatCurrency(item.price)
@@ -309,26 +317,35 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
       cost: {
         shipping: formatCurrency(deliveryFee),
         delivery_fee: formatCurrency(deliveryFee),
+        discount: formatCurrency(discountAmount),
+        promo_code: orderData.promoCode || '',
         tax: '',
         total: formatCurrency(orderData.totalAmount || 0)
       },
       message: customerHtml
     };
 
+    const hasEmailJsConfig = Boolean(
+      config.emailjsServiceId &&
+      config.emailjsTemplateId &&
+      config.emailjsPublicKey &&
+      config.emailjsPrivateKey
+    );
+
     let customerEmailSent = !options?.force && orderData.customerConfirmationEmailSent === true;
 
     // 1. Try sending to Customer via EmailJS first
     if (!customerEmailSent && customerEmail && customerEmail !== 'customer@example.com') {
       try {
-        if (EMAILJS_SERVICE_ID && EMAILJS_TEMPLATE_ID && EMAILJS_PUBLIC_KEY && EMAILJS_PRIVATE_KEY) {
+        if (hasEmailJsConfig) {
           console.log(`[EmailService] Sending customer email via EmailJS: ${customerEmail}`);
           const emailJsResponse = await emailjs.send(
-            EMAILJS_SERVICE_ID,
-            EMAILJS_TEMPLATE_ID,
+            config.emailjsServiceId,
+            config.emailjsTemplateId,
             emailjsTemplateParams,
             {
-              publicKey: EMAILJS_PUBLIC_KEY,
-              privateKey: EMAILJS_PRIVATE_KEY
+              publicKey: config.emailjsPublicKey,
+              privateKey: config.emailjsPrivateKey
             }
           );
           customerEmailSent = true;
@@ -353,7 +370,7 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
             to: customerEmail,
             subject: customerSubject,
             html: customerHtml
-          });
+          }, config);
           const custMsgId = assertResendSuccess(custRes, 'Customer email fallback via Resend failed', customerEmail);
           customerEmailSent = true;
           logger.info(`Order email sent to customer via Resend fallback: ${customerEmail} (id: ${custMsgId})`);
@@ -371,9 +388,9 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
     // 2. Try sending to Admin via Resend first
     if (!adminEmailSent && resendApiKey) {
       try {
-        console.log(`[EmailService] Sending email to admin via Resend: ${ADMIN_EMAIL}`);
+        console.log(`[EmailService] Sending email to admin via Resend: ${config.adminEmail}`);
         const adminRes = await sendResendWithFallback({
-          to: ADMIN_EMAIL,
+          to: config.adminEmail,
           subject: `New Order Received - #${orderId}`,
           html: `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;">
@@ -383,11 +400,11 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
               <p style="margin-top: 30px;">Please check the admin dashboard for more details and to fulfill this order.</p>
             </div>
           `
-        });
-        const adminMessageId = assertResendSuccess(adminRes, 'Admin email send failed', ADMIN_EMAIL);
+        }, config);
+        const adminMessageId = assertResendSuccess(adminRes, 'Admin email send failed', config.adminEmail);
         console.log(`[EmailService] Resend API Response (Admin):`, adminRes);
         adminEmailSent = true;
-        logger.info(`Order email sent to admin via Resend: ${ADMIN_EMAIL}`);
+        logger.info(`Order email sent to admin via Resend: ${config.adminEmail}`);
         logger.info(`Admin email message id: ${adminMessageId}`);
       } catch (err) {
         console.error(`[EmailService] Error sending email to admin via Resend:`, err);
@@ -399,26 +416,26 @@ const sendOrderConfirmationEmails = async (orderId, options = {}) => {
     }
 
     // Admin fallback via EmailJS
-    if (!adminEmailSent && EMAILJS_SERVICE_ID && EMAILJS_TEMPLATE_ID && EMAILJS_PUBLIC_KEY && EMAILJS_PRIVATE_KEY) {
+    if (!adminEmailSent && hasEmailJsConfig) {
       try {
-        console.log(`[EmailService] Attempting admin email fallback via EmailJS: ${ADMIN_EMAIL}`);
+        console.log(`[EmailService] Attempting admin email fallback via EmailJS: ${config.adminEmail}`);
         await emailjs.send(
-          EMAILJS_SERVICE_ID,
-          EMAILJS_TEMPLATE_ID,
+          config.emailjsServiceId,
+          config.emailjsTemplateId,
           {
             ...emailjsTemplateParams,
-            to_email: ADMIN_EMAIL,
-            email: ADMIN_EMAIL,
-            customer_email: ADMIN_EMAIL,
+            to_email: config.adminEmail,
+            email: config.adminEmail,
+            customer_email: config.adminEmail,
             message: `[ADMIN NOTIFICATION] New order received: #${orderId}\n\n` + customerHtml
           },
           {
-            publicKey: EMAILJS_PUBLIC_KEY,
-            privateKey: EMAILJS_PRIVATE_KEY
+            publicKey: config.emailjsPublicKey,
+            privateKey: config.emailjsPrivateKey
           }
         );
         adminEmailSent = true;
-        logger.info(`Order email sent to admin via EmailJS fallback: ${ADMIN_EMAIL}`);
+        logger.info(`Order email sent to admin via EmailJS fallback: ${config.adminEmail}`);
       } catch (adminEmailJsErr) {
         logger.error(`Admin email fallback via EmailJS failed: ${adminEmailJsErr?.message || adminEmailJsErr}`);
       }

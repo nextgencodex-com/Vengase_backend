@@ -50,6 +50,26 @@ const getStoredMintpayPurchaseId = (order) => String(
   order?.paymentMeta?.mintpay_purchase_id || order?.paymentMeta?.purchase_id || ''
 ).trim();
 
+const getStoredMintpayPurchaseIds = (order, preferredPurchaseId = '') => {
+  const latestId = getStoredMintpayPurchaseId(order);
+  const rawList = Array.isArray(order?.paymentMeta?.mintpay_purchase_ids)
+    ? order.paymentMeta.mintpay_purchase_ids
+    : (latestId ? [latestId] : []);
+  const knownIds = Array.from(
+    new Set(rawList.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (latestId && !knownIds.includes(latestId)) {
+    knownIds.push(latestId);
+  }
+  const preferred = String(preferredPurchaseId || '').trim();
+  const ordered = [
+    ...(preferred && knownIds.includes(preferred) ? [preferred] : []),
+    latestId,
+    ...knownIds
+  ].filter(Boolean);
+  return Array.from(new Set(ordered));
+};
+
 const generateMintpayCheckout = async ({ orderId, customerDetails, req }) => {
   const config = getMintpayConfig();
   if (!config.merchantId || !config.apiToken) {
@@ -185,10 +205,11 @@ const generateMintpayCheckout = async ({ orderId, customerDetails, req }) => {
 };
 
 /**
- * Checks one order against Mintpay's status API and settles it.
- * Used on both browser return AND from the background reconciler.
+ * Checks one order against Mintpay's status API across all server-stored purchase attempts
+ * (checking a caller-provided known purchaseId first, then the latest attempt, then earlier ones)
+ * and settles it. Used on both browser return AND from the background reconciler.
  */
-const reconcileMintpayOrder = async (order) => {
+const reconcileMintpayOrder = async (order, preferredPurchaseId = '') => {
   const effectiveOrderId = order.orderId;
   if (['paid', 'completed'].includes(order.paymentStatus)) {
     const emails = await sendOrderConfirmationEmails(effectiveOrderId);
@@ -200,32 +221,36 @@ const reconcileMintpayOrder = async (order) => {
   if (!config.merchantId || !config.apiToken) {
     throw new Error('Mintpay is not configured (MINTPAY_MERCHANT_ID / MINTPAY_API_TOKEN)');
   }
-  const purchaseId = getStoredMintpayPurchaseId(order);
-  if (!purchaseId) return { payment_status: 'pending', reason: 'no_purchase_recorded' };
+  const candidatePurchaseIds = getStoredMintpayPurchaseIds(order, preferredPurchaseId);
+  if (candidatePurchaseIds.length === 0) return { payment_status: 'pending', reason: 'no_purchase_recorded' };
 
-  const statusResponse = await axios.get(`${config.baseUrl}/api/v2/purchase/merchant-gateway/status-purchase/`, {
-    params: { merchant_id: config.merchantId, purchase_id: purchaseId },
-    headers: { Authorization: `Token ${config.apiToken}`, 'Content-Type': 'application/json' },
-    timeout: 20000,
-    validateStatus: (code) => (code >= 200 && code < 300) || code === 404
-  });
+  for (const purchaseId of candidatePurchaseIds) {
+    const statusResponse = await axios.get(`${config.baseUrl}/api/v2/purchase/merchant-gateway/status-purchase/`, {
+      params: { merchant_id: config.merchantId, purchase_id: purchaseId },
+      headers: { Authorization: `Token ${config.apiToken}`, 'Content-Type': 'application/json' },
+      timeout: 20000,
+      validateStatus: (code) => (code >= 200 && code < 300) || code === 404
+    });
 
-  const data = statusResponse?.data?.data || {};
-  const status = typeof data.status === 'string' ? data.status.trim() : '';
-  logger.info(`[Mintpay] Status for order ${effectiveOrderId} (purchase ${purchaseId}): ${status || 'none'} (http ${statusResponse?.status})`);
+    const data = statusResponse?.data?.data || {};
+    const status = typeof data.status === 'string' ? data.status.trim() : '';
+    logger.info(`[Mintpay] Status for order ${effectiveOrderId} (purchase ${purchaseId}): ${status || 'none'} (http ${statusResponse?.status})`);
 
-  if (status.toLowerCase() !== 'approved') return { payment_status: 'pending' };
+    if (status.toLowerCase() !== 'approved') continue;
 
-  const paidAmount = Number(data.total_price);
-  const expectedAmount = Number(order.totalAmount);
-  if (!Number.isFinite(paidAmount) || !Number.isFinite(expectedAmount) || Math.abs(paidAmount - expectedAmount) > 0.01) {
-    const reason = `Mintpay approved ${Number.isFinite(paidAmount) ? paidAmount.toFixed(2) : 'unknown amount'} but order total is ${Number.isFinite(expectedAmount) ? expectedAmount.toFixed(2) : 'unknown'}`;
-    logger.warn(`[Mintpay] Order ${effectiveOrderId} needs manual review: ${reason}`);
-    await Order.flagPaymentReview(effectiveOrderId, reason);
-    return { payment_status: 'pending', review_required: true };
+    const paidAmount = Number(data.total_price);
+    const expectedAmount = Number(order.totalAmount);
+    if (!Number.isFinite(paidAmount) || !Number.isFinite(expectedAmount) || Math.abs(paidAmount - expectedAmount) > 0.01) {
+      const reason = `Mintpay approved ${Number.isFinite(paidAmount) ? paidAmount.toFixed(2) : 'unknown amount'} but order total is ${Number.isFinite(expectedAmount) ? expectedAmount.toFixed(2) : 'unknown'}`;
+      logger.warn(`[Mintpay] Order ${effectiveOrderId} needs manual review: ${reason}`);
+      await Order.flagPaymentReview(effectiveOrderId, reason);
+      return { payment_status: 'pending', review_required: true };
+    }
+
+    return settlePaidOrder(effectiveOrderId, 'Mintpay');
   }
 
-  return settlePaidOrder(effectiveOrderId, 'Mintpay');
+  return { payment_status: 'pending' };
 };
 
 const verifyMintpayReturn = async (payload) => {
@@ -241,12 +266,9 @@ const verifyMintpayReturn = async (payload) => {
     throw new NotFoundError('Order not found');
   }
 
-  const storedPurchaseId = getStoredMintpayPurchaseId(order);
-  const knownPurchaseIds = Array.isArray(order.paymentMeta?.mintpay_purchase_ids)
-    ? order.paymentMeta.mintpay_purchase_ids
-    : (storedPurchaseId ? [storedPurchaseId] : []);
+  const knownPurchaseIds = getStoredMintpayPurchaseIds(order);
 
-  if (!storedPurchaseId) {
+  if (knownPurchaseIds.length === 0) {
     throw new BadRequestError('No Mintpay purchase recorded for this order');
   }
   if (clientPurchaseId && !knownPurchaseIds.includes(clientPurchaseId)) {
@@ -254,7 +276,7 @@ const verifyMintpayReturn = async (payload) => {
     throw new BadRequestError('Purchase does not match this order');
   }
 
-  return reconcileMintpayOrder({ ...order, orderId: order.orderId || normalizedOrderId });
+  return reconcileMintpayOrder({ ...order, orderId: order.orderId || normalizedOrderId }, clientPurchaseId);
 };
 
 module.exports = {

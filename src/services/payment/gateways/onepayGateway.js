@@ -173,42 +173,53 @@ const verifyStoredOnepayPayment = async (order, incomingTransactionId) => {
     ? order.paymentMeta.onepay_transaction_ids
     : (latestTxId ? [latestTxId] : []);
 
-  let transactionId = latestTxId;
+  let candidateTxIds = [];
   if (incomingTransactionId) {
     if (!knownTxIds.includes(incomingTransactionId)) {
       return { success: false, payment_status: order.paymentStatus || 'pending' };
     }
-    transactionId = incomingTransactionId;
+    candidateTxIds = [incomingTransactionId];
+  } else {
+    candidateTxIds = Array.from(new Set([latestTxId, ...knownTxIds].filter(Boolean)));
   }
-  if (!transactionId) {
+  if (candidateTxIds.length === 0) {
     return { success: false, payment_status: order.paymentStatus || 'pending' };
   }
 
   if (!['paid', 'completed'].includes(order.paymentStatus)) {
     const config = getOnepayConfig();
-    const response = await axios.post(`${config.baseUrl}/v3/transaction/status/`, {
-      app_id: config.appId,
-      onepay_transaction_id: transactionId
-    }, {
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: config.appToken
-      },
-      timeout: 20000
-    });
+    let matchedTransactionId = null;
 
-    const data = response?.data?.data || response?.data;
-    const paid = data?.status === true &&
-      data.ipg_transaction_id === transactionId &&
-      data.currency === 'LKR' &&
-      Number.isFinite(Number(data.amount)) &&
-      Math.round(Number(data.amount) * 100) === Math.round(Number(order.totalAmount) * 100);
+    for (const transactionId of candidateTxIds) {
+      const response = await axios.post(`${config.baseUrl}/v3/transaction/status/`, {
+        app_id: config.appId,
+        onepay_transaction_id: transactionId
+      }, {
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: config.appToken
+        },
+        timeout: 20000
+      });
 
-    if (!paid) {
+      const data = response?.data?.data || response?.data;
+      const paid = data?.status === true &&
+        data.ipg_transaction_id === transactionId &&
+        data.currency === 'LKR' &&
+        Number.isFinite(Number(data.amount)) &&
+        Math.round(Number(data.amount) * 100) === Math.round(Number(order.totalAmount) * 100);
+
+      if (paid) {
+        matchedTransactionId = transactionId;
+        break;
+      }
+    }
+
+    if (!matchedTransactionId) {
       return { success: false, payment_status: order.paymentStatus || 'pending' };
     }
-    await Order.confirmOnepayPayment(order.orderId, transactionId);
+    await Order.confirmOnepayPayment(order.orderId, matchedTransactionId);
   }
 
   const emails = await sendOrderConfirmationEmails(order.orderId);

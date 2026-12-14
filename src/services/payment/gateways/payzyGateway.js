@@ -241,8 +241,7 @@ const verifyPayzyCallback = async (payload) => {
   const isSuccess = rawCode === '00' || rawCode === '0' || rawCode === 'success' || rawCode === 'approved';
 
   if (isSuccess) {
-    await settlePaidOrder(effectiveOrderId, 'Payzy');
-    return { payment_status: 'paid' };
+    return settlePaidOrder(effectiveOrderId, 'Payzy');
   }
 
   await failOrderPayment(effectiveOrderId, 'Payzy', `code ${responseCode}`);
