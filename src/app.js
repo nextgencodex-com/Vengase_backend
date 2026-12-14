@@ -16,6 +16,7 @@ const paymentRoutes = require('./routes/paymentRoutes');
 const promoCodeRoutes = require('./routes/promoCodeRoutes');
 const newsletterRoutes = require('./routes/newsletterRoutes');
 const contactRoutes = require('./routes/contactRoutes');
+const sitemapRoutes = require('./routes/sitemapRoutes');
 const errorHandler = require('./middleware/errorHandler');
 const notFound = require('./middleware/notFound');
 
@@ -157,6 +158,9 @@ const createApp = (options = {}) => {
   app.use('/uploads', express.static(path.join(rootDir, 'public/uploads')));
   app.use('/images', express.static(path.join(rootDir, 'public/images')));
   app.use('/images', express.static(path.join(rootDir, '../vengase-website/public/images')));
+
+  // Dynamic XML Sitemap for Google Search Console (lists all live products & categories)
+  app.use('/sitemap.xml', sitemapRoutes);
 
   // Health check
   app.get('/health', (req, res) => {
