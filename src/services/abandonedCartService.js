@@ -90,6 +90,19 @@ const hasCompletedRecentOrder = async (db, email, sinceMs) => {
   return false;
 };
 
+// Payzy gives us no webhook or status API, so a pending Payzy order may already be paid.
+// Asking that customer to "complete the order" could make them pay twice.
+const hasUnconfirmedPayzyOrder = async (db, email, sinceMs) => {
+  const snap = await db.collection('orders').where('userEmail', '==', email).get();
+  return snap.docs.some((doc) => {
+    const order = doc.data();
+    return String(order.paymentMethod || '').toLowerCase() === 'payzy' &&
+      String(order.paymentStatus || '').toLowerCase() === 'pending' &&
+      order.orderStatus !== 'cancelled' &&
+      toTimestampMs(order.createdAt) >= sinceMs - 60 * 1000;
+  });
+};
+
 const sendRecoveryEmail = async ({ email, customerName, items, subtotal }) => {
   const websiteLink = (process.env.WEBSITE_LINK || 'https://vengase.com').replace(/\/$/, '');
   const adminEmail = process.env.ADMIN_EMAIL || 'wevengase@gmail.com';
@@ -157,6 +170,7 @@ const processAbandonedCarts = async (now = Date.now(), options = {}) => {
         }
 
         try {
+          if (await hasUnconfirmedPayzyOrder(db, email, updatedMs)) continue;
           await sendRecoveryEmail({
             email,
             customerName: entry.userName,
@@ -181,7 +195,8 @@ const processAbandonedCarts = async (now = Date.now(), options = {}) => {
       for (const doc of orderSnap.docs) {
         const order = doc.data();
         const method = String(order.paymentMethod || '').toLowerCase();
-        if (!['onepay', 'payzy', 'mintpay', 'card'].includes(method)) continue;
+        // Payzy is left out on purpose: see hasUnconfirmedPayzyOrder.
+        if (!['onepay', 'mintpay', 'card'].includes(method)) continue;
         if (order.orderStatus === 'cancelled' || order.abandonedCartEmailSent === true) continue;
 
         const email = normalizeEmail(order.userEmail);
@@ -199,6 +214,7 @@ const processAbandonedCarts = async (now = Date.now(), options = {}) => {
         }
 
         try {
+          if (await hasUnconfirmedPayzyOrder(db, email, createdMs)) continue;
           await sendRecoveryEmail({
             email,
             customerName: order.userName,
